@@ -23,7 +23,13 @@ import type {
 import { usePipelineStatus } from "@/contexts/PipelineStatusContext";
 import { useCollapseState } from "@/components/document-detail/DocumentDetailHelpers";
 import { cn, parseBackendTs } from "@/lib/utils";
-import { stageLabel, stageIcon, flowBadge } from "@/lib/pipelineStages";
+import {
+  stageLabel,
+  stageIcon,
+  stageOrbState,
+  flowBadge,
+} from "@/lib/pipelineStages";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 type StatusVisual = {
   label: string;
@@ -508,10 +514,15 @@ function StageRow({
         className={`relative z-10 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-4 ring-card ${v.iconClass}`}
         title={v.label}
       >
-        <v.Icon
-          className={`h-3.5 w-3.5 ${v.spin ? "animate-spin" : ""}`}
-          strokeWidth={2.5}
-        />
+        {v.spin ? (
+          <AiOrb
+            state={stageOrbState(event.stage)}
+            theme="dark"
+            aria-label={`${stageLabel(event.stage)} running`}
+          />
+        ) : (
+          <v.Icon className="h-3.5 w-3.5" strokeWidth={2.5} />
+        )}
       </span>
 
       {/* Stage card */}

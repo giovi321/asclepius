@@ -10,6 +10,7 @@ import {
   Languages,
   type LucideIcon,
 } from "lucide-react";
+import type { OrbState } from "thinking-orbs";
 
 /**
  * Canonical pipeline-stage metadata, shared by every component that renders a
@@ -26,21 +27,23 @@ import {
 export interface StageMeta {
   label: string;
   icon?: LucideIcon;
+  /** thinking-orbs animation shown while this stage runs. */
+  orb?: OrbState;
 }
 
 export const STAGE_META: Record<string, StageMeta> = {
-  ocr: { label: "OCR", icon: ScanText },
-  vision_extraction: { label: "Vision extraction", icon: Eye },
-  llm_extraction: { label: "LLM extraction", icon: Brain },
-  page_classification: { label: "Page classification", icon: FileSearch },
-  section_extraction: { label: "Section extraction", icon: Layers },
-  organizing: { label: "Organizing", icon: FolderOutput },
-  thumbnail: { label: "Thumbnail", icon: FileImage },
-  cache_ocr: { label: "Cache OCR", icon: ScanText },
-  translation: { label: "Translation", icon: Languages },
-  region_ocr: { label: "Region OCR", icon: ScanText },
-  region_translation: { label: "Region translation", icon: Languages },
-  ai_edit: { label: "AI edit", icon: Brain },
+  ocr: { label: "OCR", icon: ScanText, orb: "searching" },
+  vision_extraction: { label: "Vision extraction", icon: Eye, orb: "searching" },
+  llm_extraction: { label: "LLM extraction", icon: Brain, orb: "working" },
+  page_classification: { label: "Page classification", icon: FileSearch, orb: "solving" },
+  section_extraction: { label: "Section extraction", icon: Layers, orb: "shaping" },
+  organizing: { label: "Organizing", icon: FolderOutput, orb: "connecting" },
+  thumbnail: { label: "Thumbnail", icon: FileImage, orb: "shaping" },
+  cache_ocr: { label: "Cache OCR", icon: ScanText, orb: "searching" },
+  translation: { label: "Translation", icon: Languages, orb: "weaving" },
+  region_ocr: { label: "Region OCR", icon: ScanText, orb: "searching" },
+  region_translation: { label: "Region translation", icon: Languages, orb: "weaving" },
+  ai_edit: { label: "AI edit", icon: Brain, orb: "composing" },
 };
 
 /**
@@ -61,6 +64,14 @@ export function stageLabel(stage: string | null | undefined): string {
 export function stageIcon(stage: string | null | undefined): LucideIcon {
   if (!stage) return FileSearch;
   return STAGE_META[stage]?.icon ?? FileSearch;
+}
+
+/**
+ * Orb animation for a running stage. Unknown stages get the generic
+ * ``working`` orbit so a new backend stage still animates.
+ */
+export function stageOrbState(stage: string | null | undefined): OrbState {
+  return (stage && STAGE_META[stage]?.orb) || "working";
 }
 
 /**

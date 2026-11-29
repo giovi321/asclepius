@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
-import { Loader2, Search, Sparkles, X } from "lucide-react";
+import { Search, Sparkles, X } from "lucide-react";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import type { NormType } from "./types";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 export interface NormalizationToolbarProps {
   normType: NormType;
@@ -95,7 +96,7 @@ export default function NormalizationToolbar({
         title="Ask the AI to propose merges - you review and approve each one"
       >
         {autoMergeLoading ? (
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <AiOrb state="solving" aria-label="Proposing merges" />
         ) : (
           <Sparkles className="h-4 w-4" />
         )}

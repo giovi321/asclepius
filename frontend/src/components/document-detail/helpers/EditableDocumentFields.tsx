@@ -5,6 +5,7 @@ import { getErrorMessage } from "@/lib/errors";
 import { useToast } from "@/contexts/ToastContext";
 import { useCollapseState } from "./useCollapseState";
 import { ActionButton, IconButton } from "./inlineEditPrimitives";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 export function EditableSummary({
   value,
@@ -248,9 +249,11 @@ export function EditableFilename({
           title="Generate filename from document data"
           aria-label="Generate filename from document data"
         >
-          <RefreshCw
-            className={`h-4 w-4 ${generating ? "animate-spin" : ""}`}
-          />
+          {generating ? (
+            <AiOrb state="composing" aria-label="Generating filename" />
+          ) : (
+            <RefreshCw className="h-4 w-4" />
+          )}
         </button>
       </span>
     </h1>

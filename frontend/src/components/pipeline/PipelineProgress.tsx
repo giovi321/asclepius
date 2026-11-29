@@ -24,10 +24,12 @@ import { kindBadgeClasses } from "@/lib/statusTokens";
 import {
   stageLabel,
   stageIcon,
+  stageOrbState,
   flowBadge,
   formatElapsed,
   useNow,
 } from "@/lib/pipelineStages";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 function kindBadge(kind: PipelineJobKind | null): {
   label: string;
@@ -440,7 +442,10 @@ function Stepper({
                   {isDone ? (
                     <Check className="h-4 w-4" strokeWidth={3} />
                   ) : isCurrent ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <AiOrb
+                      state={stageOrbState(s)}
+                      aria-label={`${stageLabel(s)} running`}
+                    />
                   ) : (
                     <Icon className="h-4 w-4" />
                   )}
@@ -566,7 +571,10 @@ function MobileStages({
                   {isDone ? (
                     <Check className="h-4 w-4 text-success" strokeWidth={3} />
                   ) : isCurrent ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-info" />
+                    <AiOrb
+                      state={stageOrbState(s)}
+                      aria-label={`${stageLabel(s)} running`}
+                    />
                   ) : (
                     <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
                   )}

@@ -5,11 +5,17 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/Tooltip";
-import { Hourglass, Loader2 } from "lucide-react";
+import { Hourglass } from "lucide-react";
 import { usePipelineStatus } from "@/contexts/PipelineStatusContext";
 import type { PipelineProviders } from "@/types";
 import { parseBackendTs } from "@/lib/utils";
-import { stageLabel, formatElapsed, useNow } from "@/lib/pipelineStages";
+import {
+  stageLabel,
+  stageOrbState,
+  formatElapsed,
+  useNow,
+} from "@/lib/pipelineStages";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 interface Props {
   docId: number;
@@ -50,7 +56,10 @@ export default function DocumentQueueStatus({ docId }: Props) {
         }
       >
         <div className="flex items-center gap-1.5 rounded-md border border-info/25 bg-info-soft px-3 py-1.5 text-sm text-info cursor-help">
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <AiOrb
+            state={stageOrbState(current.stage)}
+            aria-label={`Processing${stage ? `: ${stage}` : ""}`}
+          />
           <span className="font-medium">Processing</span>
           {detail && (
             <span className="text-xs opacity-80 tabular-nums">{detail}</span>

@@ -31,7 +31,8 @@
     "recharts": "^2.15.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^2.6.2",
-    "tailwindcss-animate": "^1.0.7"
+    "tailwindcss-animate": "^1.0.7",
+    "thinking-orbs": "0.3.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

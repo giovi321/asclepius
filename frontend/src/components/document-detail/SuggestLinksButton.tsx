@@ -2,6 +2,7 @@ import { useState } from "react";
 import api from "@/api/client";
 import { Stethoscope } from "lucide-react";
 import { useToast } from "@/contexts/ToastContext";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 export default function SuggestLinksButton({
   docId,
@@ -55,7 +56,7 @@ export default function SuggestLinksButton({
       >
         {loading ? (
           <>
-            <div className="animate-spin h-3 w-3 border border-primary border-t-transparent rounded-full" />
+            <AiOrb state="connecting" aria-label="Finding links" />
             Analyzing...
           </>
         ) : (

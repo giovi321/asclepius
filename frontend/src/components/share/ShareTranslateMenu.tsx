@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Languages, Loader2, Crop, FileText } from "lucide-react";
+import { ChevronDown, Languages, Crop, FileText } from "lucide-react";
 
 import shareApi from "@/api/shareClient";
 import Sheet from "@/components/ui/Sheet";
@@ -9,6 +9,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/Popover";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 interface ShareTranslateMenuProps {
   documentId: number;
@@ -219,7 +220,7 @@ export default function ShareTranslateMenu({
             >
               {isBusy ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <AiOrb state="weaving" aria-label="Translating" />
                   Translating...
                 </>
               ) : (

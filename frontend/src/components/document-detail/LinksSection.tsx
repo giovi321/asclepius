@@ -15,6 +15,7 @@ import { Section } from "@/components/document-detail/DocumentDetailHelpers";
 import SuggestLinksButton from "@/components/document-detail/SuggestLinksButton";
 import Badge from "@/components/ui/Badge";
 import { useBreakpoint } from "@/hooks/useMediaQuery";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 export interface LinksSectionProps {
   docId: number;
@@ -254,7 +255,8 @@ export default function LinksSection({
             Suggested by AI
           </h4>
           {loadingRelevant ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="flex items-center gap-2 text-xs text-muted-foreground">
+              <AiOrb state="connecting" aria-label="Finding related documents" />
               Analyzing document relationships...
             </p>
           ) : (

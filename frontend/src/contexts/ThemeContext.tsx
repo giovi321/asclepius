@@ -51,6 +51,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");
+    // Explicit light class so libraries that read the theme from the DOM
+    // (thinking-orbs) do not fall back to the OS preference in light mode.
+    document.documentElement.classList.toggle("light", theme === "light");
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute("content", THEME_COLOR[theme]);

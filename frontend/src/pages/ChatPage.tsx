@@ -7,6 +7,7 @@ import { usePatient } from "@/contexts/PatientContext";
 import { usePointerCoarse } from "@/hooks/useMediaQuery";
 import Sheet from "@/components/ui/Sheet";
 import { FileText, MessageCircle, Plus, Send } from "lucide-react";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 interface ChatSource {
   id: number;
@@ -376,7 +377,8 @@ export default function ChatPage() {
           })}
           {loading && (
             <div className="mb-4">
-              <div className="inline-block rounded-lg bg-muted px-4 py-2 text-sm text-muted-foreground">
+              <div className="inline-flex items-center gap-2 rounded-lg bg-muted px-4 py-2 text-sm text-muted-foreground">
+                <AiOrb state="composing" aria-label="Assistant is thinking" />
                 Thinking...
               </div>
             </div>

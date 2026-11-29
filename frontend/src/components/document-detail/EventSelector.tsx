@@ -4,6 +4,7 @@ import { Stethoscope } from "lucide-react";
 import { Section } from "./DocumentDetailHelpers";
 import { useToast } from "@/contexts/ToastContext";
 import { useEvents } from "@/hooks/data";
+import { AiOrb } from "@/components/ui/AiOrb";
 
 export default function EventSelector({
   docId,
@@ -108,7 +109,14 @@ export default function EventSelector({
           disabled={suggesting}
           className="flex items-center gap-1 rounded-md border border-primary/30 px-2 py-1.5 text-xs text-primary hover:bg-primary/10 disabled:opacity-50"
         >
-          {suggesting ? "Analyzing..." : "Suggest (AI)"}
+          {suggesting ? (
+            <>
+              <AiOrb state="searching" aria-label="Matching events" />
+              Analyzing...
+            </>
+          ) : (
+            "Suggest (AI)"
+          )}
         </button>
       </div>
 

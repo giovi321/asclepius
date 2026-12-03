@@ -334,7 +334,7 @@ async def oidc_callback(
         )
         by_name = await cursor.fetchone()
         if by_name is not None:
-            if by_name[4]:
+            if by_name[4] and mapped_role != "admin":
                 # Bound to a different IdP identity: a new IdP user who
                 # claims the same username must not take the account over.
                 logger.warning(
@@ -344,6 +344,16 @@ async def oidc_callback(
                 raise HTTPException(
                     status_code=403,
                     detail="This account is linked to a different SSO identity",
+                )
+            if by_name[4]:
+                # Recovery path: the IdP asserts a configured admin group
+                # (``oidc.admin_roles`` with ``sync_roles``), e.g. after the
+                # IdP user was recreated with a new subject. Such an identity
+                # is an admin here anyway, so re-linking grants nothing new.
+                logger.warning(
+                    "OIDC identity of %s (id=%d) re-linked to a new subject via admin group",
+                    username,
+                    by_name[0],
                 )
             await db.execute(
                 "UPDATE users SET oidc_issuer = ?, oidc_sub = ? WHERE id = ?",

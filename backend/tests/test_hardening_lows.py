@@ -79,6 +79,7 @@ class _FakeOidcClient:
                 "sub": self.idp["sub"],
                 "preferred_username": self.idp["username"],
                 "name": self.idp["username"],
+                "groups": self.idp.get("groups", []),
             }
         )
 
@@ -174,6 +175,52 @@ async def test_m1_other_identity_claiming_bound_username_is_refused(
     q = await _oidc_start(unauthed_client, oidc_idp)
     resp = await unauthed_client.get(f"/api/auth/oidc/callback?code=c&state={q['state'][0]}")
     assert resp.status_code == 403
+
+
+def _sync_admin_group():
+    from asclepius.config import get_config
+
+    cfg = get_config().oidc
+    cfg.sync_roles = True
+    cfg.admin_roles = ["asclepius-admins"]
+    cfg.editor_roles = ["asclepius-editors"]
+
+
+async def test_m1_bound_account_refuses_new_subject_without_admin_group(
+    unauthed_client, oidc_idp, db_path
+):
+    _sync_admin_group()
+    await _exec(
+        db_path,
+        "UPDATE users SET oidc_issuer = ?, oidc_sub = 'sub-admin' WHERE username = 'admin'",
+        (ISSUER,),
+    )
+    oidc_idp["sub"] = "sub-recreated"
+    oidc_idp["groups"] = ["asclepius-editors"]
+    q = await _oidc_start(unauthed_client, oidc_idp)
+    resp = await unauthed_client.get(f"/api/auth/oidc/callback?code=c&state={q['state'][0]}")
+    assert resp.status_code == 403
+
+
+async def test_m1_admin_group_relinks_recreated_idp_user(unauthed_client, oidc_idp, db_path):
+    _sync_admin_group()
+    await _exec(
+        db_path,
+        "UPDATE users SET oidc_issuer = ?, oidc_sub = 'sub-admin' WHERE username = 'admin'",
+        (ISSUER,),
+    )
+    oidc_idp["sub"] = "sub-recreated"
+    oidc_idp["groups"] = ["asclepius-admins"]
+    q = await _oidc_start(unauthed_client, oidc_idp)
+    resp = await unauthed_client.get(f"/api/auth/oidc/callback?code=c&state={q['state'][0]}")
+    assert resp.status_code in (302, 303, 307), resp.text
+    import aiosqlite
+
+    async with aiosqlite.connect(db_path) as db:
+        row = await (
+            await db.execute("SELECT oidc_sub, role FROM users WHERE username = 'admin'")
+        ).fetchone()
+    assert row == ("sub-recreated", "admin")
 
 
 # ── M2: X-Forwarded-For is trusted only for the configured proxy hops ────

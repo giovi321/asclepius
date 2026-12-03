@@ -100,7 +100,7 @@ All OIDC settings can also be changed from **Settings** > **OIDC/SSO** in the we
 3. User authenticates with the provider
 4. Provider redirects back with an authorization code
 5. Asclepius checks the returned `state`, exchanges the code (with its PKCE verifier) for tokens, checks the ID token's issuer, audience, expiry and nonce, and retrieves user info
-6. The user is looked up by the ID token's issuer and subject (`iss`, `sub`). An existing local account that has never signed in through SSO is matched once by `username_claim` and bound to that identity; from then on a different SSO identity with the same username is refused (403), and renaming the user at the IdP keeps the same local account. A session is created
+6. The user is looked up by the ID token's issuer and subject (`iss`, `sub`). An existing local account that has never signed in through SSO is matched once by `username_claim` and bound to that identity; from then on a different SSO identity with the same username is refused (403), and renaming the user at the IdP keeps the same local account. Exception: with `sync_roles` on, an identity whose roles claim includes one of `admin_roles` re-links the account to its new subject. That is the recovery path when the IdP user is deleted and recreated, so keep the admin in an admin group (e.g. `asclepius-admins`). A session is created
 7. If the user does not exist and `auto_create_user` is enabled, a new user is created with a random password (OIDC users do not use password login)
 
 ### OIDC claims

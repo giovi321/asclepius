@@ -242,7 +242,7 @@ In share mode the FastAPI app starts with everything stripped except the doctor 
 | `/api/share/me`, `/documents/{id}`, `/file`, `/translate-region`, region-translation thumbnails | Mounted (doctor read surface) |
 | `/api/auth`, `/api/patients`, `/api/documents`, `/api/pipeline`, `/api/settings`, `/api/vault`, `/api/setup`, `/api/shares` (admin), every other admin router | **Not mounted — returns 404** |
 | Inbox watcher, backup scheduler | **Not started** — only the core container watches the shared inbox |
-| In-process pipeline worker | **Started** — drains the doctor's translate jobs locally (queue is per-process, not the SQLite `pipeline_queue` table) |
+| In-process pipeline worker | **Started** — drains the doctor's translate jobs locally (queue is per-process, not the SQLite `pipeline_queue` table). It does not run the idle inbox sweep |
 | SPA fallback | Serves the **share-only** frontend build (`/app/static-share`, no admin pages or admin API calls in it), and only for `/`, `/share`, and `/share/...`. `/admin`, `/login`, `/patients`, etc. return 404 |
 | `/openapi.json`, `/docs`, `/redoc` | **Not served** (core serves them only outside production) |
 | `/health` | Mounted; reports `{"status": "ok", "mode": "share"}` so you can verify the deployment |

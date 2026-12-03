@@ -12,7 +12,7 @@ The built-in `/api/auth/login` endpoint is a basic username/password check with 
 
 ## First-time setup
 
-On a fresh installation (no users in the database), the `/api/setup/status` endpoint returns `{"needs_setup": true}`. The frontend detects this and redirects to the setup wizard, which calls `/api/setup/complete` to create the first admin user and patient. This endpoint only works when no users exist, it returns `400` once setup is complete.
+On a fresh installation (no users in the database), the `/api/setup/status` endpoint returns `{"needs_setup": true}`. The frontend detects this and redirects to the setup wizard, which calls `/api/setup/complete` to create the first admin user and patient. The request must carry the setup token printed to the `asclepius-core` log at startup (or `ASCLEPIUS_SETUP_TOKEN`). This endpoint only works when no users exist, it returns `400` once setup is complete.
 
 ## Session authentication
 

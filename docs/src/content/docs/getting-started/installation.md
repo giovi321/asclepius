@@ -72,7 +72,10 @@ Application env vars are prefixed with `ASCLEPIUS_`. The `TZ` variable is a plai
 | `ASCLEPIUS_PORT` | Host port for `asclepius-core` (LAN-only) | `8070` |
 | `ASCLEPIUS_SHARE_PORT` | Host port for `asclepius-share` (publishable behind TLS) | `8071` |
 | `ASCLEPIUS_SHARE_PUBLIC_URL` | Public origin pinned into every share link the admin copies (e.g. `https://med.example.com`). Required for split-host deployments; leave empty when admin and doctor reach Asclepius on the same hostname. | `""` |
-| `FORWARDED_ALLOW_IPS` | uvicorn trust list for `X-Forwarded-*` headers. `*` accepts any source (safe inside a private Docker network); override to your reverse-proxy's IP for stricter defaults. | `*` |
+| `FORWARDED_ALLOW_IPS` | uvicorn trust list for `X-Forwarded-*` headers. `*` accepts any source; override to your reverse-proxy's IP for stricter defaults. | `*` |
+| `ASCLEPIUS_TRUSTED_PROXY_COUNT` | Reverse proxies in front of the app that append to `X-Forwarded-For`; the client IP is that many entries from the right | `1` |
+| `ASCLEPIUS_HOST_IP` | Host interface the compose ports are published on | `127.0.0.1` |
+| `ASCLEPIUS_SETUP_TOKEN` | Fixed token for the first-launch wizard (otherwise a random one is logged) | |
 | `TZ` | Container timezone (IANA timezone name) | `Europe/Zurich` |
 
 Example `.env` file:
@@ -130,9 +133,10 @@ The `vault/` directory contains all your documents and the SQLite database. Make
 
 1. Open [http://localhost:8070](http://localhost:8070)
 2. On first launch (no users in the database), a **setup wizard** appears
-3. Create your admin account (username, password, display name)
-4. Create your first patient profile, pre-filled with your display name, with optional date of birth and sex
-5. After completing the wizard, you are automatically logged in and redirected to the dashboard
+3. Enter the setup token: `docker compose logs asclepius-core | grep "Setup token"` (or the value of `ASCLEPIUS_SETUP_TOKEN` if you set one). Only someone with access to the host can claim the first admin account
+4. Create your admin account (username, password, display name)
+5. Create your first patient profile, pre-filled with your display name, with optional date of birth and sex
+6. After completing the wizard, you are automatically logged in and redirected to the dashboard
 
 :::note[The wizard only appears once]
 The setup wizard is shown only when no users exist in the database. After setup, you'll see the normal login page.

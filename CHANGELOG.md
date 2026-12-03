@@ -9,6 +9,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Hardening and low-severity fixes:
+  - OIDC login checks the returned `state` against the signed state cookie,
+    uses PKCE (S256) and a nonce checked against the ID token (issuer,
+    audience, expiry). Users are bound to the IdP's `(iss, sub)`; an existing
+    unbound account is adopted once by username, after which another SSO
+    identity claiming that username is refused. Migration adds
+    `users.oidc_issuer` / `users.oidc_sub`.
+  - Client IP for login rate limiting and audit rows is the
+    `X-Forwarded-For` entry `ASCLEPIUS_TRUSTED_PROXY_COUNT` (default 1) hops
+    from the right, so forged left-hand entries no longer reset the limiter.
+  - Production refuses secret keys copied from `.env.example` or the
+    settings example.
+  - Provider, credential, OCR and OIDC URLs must be http(s) and may not
+    target link-local, cloud-metadata or reserved addresses. A stored API key,
+    SMTP password or OIDC client secret is only reused against the address it
+    was saved with; changing the address requires re-entering the secret.
+    Connectivity test errors no longer include the remote response body;
+    SMTP timeout is capped at 60 s.
+  - `PATCH /settings` returns only the changed key names.
+  - Non-admins get only picker fields of provider lists and `smtp.enabled`
+    from `GET /settings`; credentials, general LLM and translation defaults
+    are admin-only; `/users/{id}/access` is self or admin; pipeline status
+    hides other patients' file names; normalization hides entries used only
+    by patients the caller cannot access.
+  - On-demand backups are written to a private temp file deleted after
+    sending; backup downloads are audited.
+  - OCR renders pages under a 40 MP cap, processes at most
+    `pipeline.max_ocr_pages` (500) pages, and runs Tesseract, rendering and
+    DICOM frame PNG conversion off the event loop; oversized DICOM frames are
+    served raw and upscaled frames are capped at 64 MP.
+  - `asclepius-core` runs with `no-new-privileges` and `cap_drop: ALL`
+    (keeping only CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID for the root
+    entrypoint prelude). Both services publish on `127.0.0.1` unless
+    `ASCLEPIUS_HOST_IP` is set.
+  - The setup wizard requires a setup token from the core log (or
+    `ASCLEPIUS_SETUP_TOKEN`) and creates the first admin atomically.
+  - `delete_event?delete_documents=true` deletes through the regular
+    document delete (vault-contained paths, per-document write check).
+  - Vault move matches folder prefixes exactly instead of with `LIKE`.
+  - Chat answers only link to in-app documents and never render images;
+    the pdf.js annotation layer is off in both PDF viewers.
+
 - Core access control:
   - Vault `/tree`, `DELETE /file` and `/move` authorize the resolved path and
     reject `..` segments, so a non-admin can no longer list, delete or move
@@ -54,6 +96,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     dirs and `mkdir -p <vault>/region_translations`.
 
 ### Changed
+
+- Deleting a patient no longer fails with a 500 when extracted records
+  exist: their lab results, encounters, medications, vaccinations, imaging
+  studies and chat history are deleted, documents and invoice items are
+  unassigned, all in one transaction.
 
 - The share-level OTP lockout is a timed lock: every
   `share.share_lockout_after_failed` (3) consecutive failures lock

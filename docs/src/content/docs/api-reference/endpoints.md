@@ -388,7 +388,7 @@ Sent to `PATCH /api/settings`. Any subset of these may be included in a single r
 
 **SMTP:** `smtp_enabled`, `smtp_host`, `smtp_port`, `smtp_username`, `smtp_password`, `smtp_use_tls`, `smtp_use_starttls`, `smtp_from_address`, `smtp_from_name`, `smtp_timeout_seconds`. The password is write-only: the GET response carries `has_password: bool` instead of the actual value, and an empty `smtp_password` in a PATCH is treated as "do not touch" rather than "clear" (see `useSettingsSave` in the frontend; mirrors the OIDC client-secret pattern). Override the password via the `ASCLEPIUS_SMTP_PASSWORD` env var to keep it out of `settings.yaml` entirely.
 
-**Share — email OTP and lockout knobs:** `share_email_otp_subject`, `share_email_otp_body`, `share_lockout_after_failed`, `share_lockout_minutes` (1 to 1440), `share_revoke_after_failed` (1 to 100), `share_region_max_area_fraction` (above 0, up to 1.0), `share_email_otp_daily_cap`, `share_email_otp_resend_cooldown_seconds`. See [Doctor shares → Email template](../../admin-guide/doctor-shares/#email-template) and [Configuration knobs](../../admin-guide/doctor-shares/#configuration-knobs).
+**Share email OTP and lockout knobs:** `share_email_otp_subject`, `share_email_otp_body`, `share_lockout_after_failed`, `share_lockout_minutes` (1 to 1440), `share_revoke_after_failed` (1 to 100), `share_region_max_area_fraction` (above 0, up to 1.0), `share_email_otp_daily_cap`, `share_email_otp_resend_cooldown_seconds`. See [Doctor shares → Email template](../../admin-guide/doctor-shares/#email-template) and [Configuration knobs](../../admin-guide/doctor-shares/#configuration-knobs).
 
 **Share — region-translation hardening:** `share_max_translation_chars` (default `50000`), `share_translation_max_expansion_ratio` (default `10.0`), `share_translation_audit_enabled` (default `true`). Bound the blast radius of a successful prompt-injection: oversized output is truncated, runaway-expansion output is rejected, and every completion writes a `translate_region_done` audit row with the OCR-input SHA-256 + length stats for admin spot-checking.
 
@@ -451,21 +451,21 @@ only shares for patients they own.
 
 The audit log records these `action` strings:
 
-- `otp_request` — fresh code issued to the doctor
-- `otp_email_sent` — email-delivery OTP dispatched (`detail.to_masked` carries the first character of the local-part, e.g. `j***@example.com`)
-- `otp_email_failed` — SMTP rejected the send (`detail.cause` carries the exception class name; the raw SMTP response is never logged)
-- `otp_email_rate_limited` — request rejected by the per-share daily cap or the resend cooldown (`detail.reason` is `daily_cap`)
-- `otp_verify_ok` / `otp_verify_fail` — OTP verification outcome
-- `share.otp_locked` — OTP flow locked for `share.share_lockout_minutes` after every `share.share_lockout_after_failed` consecutive verify failures (`detail` carries `reason`, `failures` and `locked_until`)
-- `share.locked` — share auto-revoked after `share.share_revoke_after_failed` consecutive verify failures (`detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email`; `detail.failures` carries the counter value)
-- `translate_region_done` — region translation finished (worker-emitted). `detail` carries `{kind: "region", region_id, ocr_sha256, ocr_len, translated_len, llm_model, target_language, truncated, rejected?}`. The `rejected` field is `"ratio"` when the expansion-ratio guard fired. Disable with `share.translation_audit_enabled=false`.
-- `view_doc` — doctor opened a document
-- `view_file` — doctor fetched the watermarked PDF bytes
-- `translate` — doctor queued a region translation
-- `logout` / `session_expired` — session ended on the doctor's side
-- `share.session.revoke` — admin force-killed an active session
-- `share.queue.drop` — admin dropped a queued waiter
-- `share.create` / `share.revoke` — admin created or revoked the share
+- `otp_request`: fresh code issued to the doctor
+- `otp_email_sent`: email-delivery OTP dispatched (`detail.to_masked` carries the first character of the local-part, e.g. `j***@example.com`)
+- `otp_email_failed`: SMTP rejected the send (`detail.cause` carries the exception class name; the raw SMTP response is never logged)
+- `otp_email_rate_limited`: request rejected by the per-share daily cap or the resend cooldown (`detail.reason` is `daily_cap`)
+- `otp_verify_ok` / `otp_verify_fail`: OTP verification outcome
+- `share.otp_locked`: OTP flow locked for `share.share_lockout_minutes` after every `share.share_lockout_after_failed` consecutive verify failures (`detail` carries `reason`, `failures` and `locked_until`)
+- `share.locked`: share auto-revoked after `share.share_revoke_after_failed` consecutive verify failures (`detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email`; `detail.failures` carries the counter value)
+- `translate_region_done`: region translation finished (worker-emitted). `detail` carries `{kind: "region", region_id, ocr_sha256, ocr_len, translated_len, llm_model, target_language, truncated, rejected?}`. The `rejected` field is `"ratio"` when the expansion-ratio guard fired. Disable with `share.translation_audit_enabled=false`.
+- `view_doc`: doctor opened a document
+- `view_file`: doctor fetched the watermarked PDF bytes
+- `translate`: doctor queued a region translation
+- `logout` / `session_expired`: session ended on the doctor's side
+- `share.session.revoke`: admin force-killed an active session
+- `share.queue.drop`: admin dropped a queued waiter
+- `share.create` / `share.revoke`: admin created or revoked the share
 
 ## Doctor shares (public)
 

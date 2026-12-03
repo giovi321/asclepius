@@ -5,6 +5,11 @@ The dependency rejects with 401 if the cookie is missing, the session is
 revoked, or the share itself is past its expiry — so the route handlers
 never need to repeat those checks.
 
+Every endpoint uses the share connection (:func:`get_share_db`): shared
+content comes from the export core publishes, region rows, audit rows and
+sessions live in the share state store, and files are the export's
+copies, never the vault.
+
 The doctor surface is intentionally narrow: list shared docs, view a
 single doc's full record, fetch a watermarked copy of the file, read the
 region translations made through this share, and ask for a new one. The
@@ -23,12 +28,12 @@ from pydantic import BaseModel, Field
 
 from asclepius.audit.service import get_client_ip
 from asclepius.config import first_enabled_provider, get_config
-from asclepius.db.connection import get_db
 from asclepius.pipeline.text_utils import strip_chandra_markup
 from asclepius.share import read_store, regions
 from asclepius.share import service as share_service
 from asclepius.share.dependencies import get_share_session, session_tag
 from asclepius.share.rate_limit import translate_allowed, translate_headroom
+from asclepius.share.state import get_share_db
 from asclepius.share.watermark import (
     WatermarkError,
     watermark_image_bytes,
@@ -93,7 +98,7 @@ async def _ensure_doc_in_share(db: aiosqlite.Connection, share_id: int, doc_id: 
     state for the doctor.
 
     Returns the read store's shared-document dict: the allowlisted fields
-    plus ``has_file`` and the internal ``file_path`` / ``file_ext`` keys,
+    plus ``has_file`` and the internal ``file_ref`` / ``file_ext`` keys,
     which never leave the server.
     """
     if not await read_store.share_has_document(db, share_id, doc_id):
@@ -110,14 +115,14 @@ async def _ensure_doc_in_share(db: aiosqlite.Connection, share_id: int, doc_id: 
 @router.get("/me")
 async def share_me(
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Doctor dashboard payload: patient label, share metadata, doc list,
     and current translate-rate-limit headroom."""
     cfg = get_config()
 
-    # Patient display name for the dashboard header.
-    patient_name = await read_store.get_patient_display_name(db, session)
+    # Patient display name for the dashboard header (from the export).
+    patient_name = read_store.get_patient_display_name(session)
 
     # The read store projects each entry to DOCTOR_LIST_FIELDS, so the
     # vault path and file hash never reach the doctor-facing shape.
@@ -154,7 +159,7 @@ async def share_document_detail(
     doc_id: int,
     request: Request,
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Full document view — labs, encounters, medications, vaccinations,
     sections, region translations, and links scoped to the share's docs."""
@@ -236,16 +241,22 @@ async def share_document_detail(
 async def share_head_file(
     doc_id: int,
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     doc = await _ensure_doc_in_share(db, session["share_id"], doc_id)
-    if not doc.get("file_path"):
+    if not doc.get("has_file"):
         raise HTTPException(status_code=410, detail="File not found")
     try:
         path = read_store.resolve_shared_file(doc)
     except UnsafePathError:
         raise HTTPException(status_code=400, detail="Invalid file path")
-    if path is None or not path.is_file():
+    if path is None:
+        # A file the share cannot watermark: the export holds no copy.
+        raise HTTPException(
+            status_code=415,
+            detail="This file type cannot be displayed in the share view",
+        )
+    if not path.is_file():
         raise HTTPException(status_code=410, detail="File not found")
     return Response(status_code=200)
 
@@ -255,27 +266,29 @@ async def share_serve_file(
     doc_id: int,
     request: Request,
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Stream a watermarked copy of the document file.
 
-    The original vault bytes are never streamed unmodified — every
-    response is a fresh in-memory render with the doctor's identity
+    The source is the export's copy of the vault file. Its bytes are never
+    streamed unmodified — every response is a fresh in-memory render with the doctor's identity
     burned onto every page (PDF) or composited onto the image (PNG/JPG).
     """
     cfg = get_config()
     doc = await _ensure_doc_in_share(db, session["share_id"], doc_id)
-    if not doc.get("file_path"):
+    if not doc.get("has_file"):
         raise HTTPException(status_code=410, detail="File not available")
 
     try:
-        path = read_store.resolve_shared_file(doc, cfg)
+        path = read_store.resolve_shared_file(doc)
     except UnsafePathError:
         raise HTTPException(status_code=400, detail="Invalid file path")
-    if path is None or not path.is_file():
+    # No exported copy means a type the share cannot watermark: the
+    # suffix check below answers 415 for it.
+    if path is not None and not path.is_file():
         raise HTTPException(status_code=410, detail="File not found")
 
-    suffix = path.suffix.lower()
+    suffix = path.suffix.lower() if path is not None else ""
     headers = {
         "Cache-Control": "no-store, no-cache, must-revalidate, private, max-age=0",
         "Pragma": "no-cache",
@@ -363,7 +376,7 @@ async def share_region_thumbnail(
     doc_id: int,
     region_id: int,
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Serve the cropped PNG thumbnail for a region translation.
 
@@ -405,7 +418,7 @@ async def share_translate_region(
     body: ShareTranslateRegionRequest,
     request: Request,
     session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Region translate — same pipeline as the admin endpoint, scoped
     to the share, size-capped and rate-limited.
@@ -417,7 +430,7 @@ async def share_translate_region(
     """
     cfg = get_config()
     doc = await _ensure_doc_in_share(db, session["share_id"], doc_id)
-    if not doc.get("file_path"):
+    if not doc.get("file_ref"):
         raise HTTPException(
             status_code=400,
             detail="Document has no file to crop.",

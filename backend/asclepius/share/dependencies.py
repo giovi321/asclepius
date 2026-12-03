@@ -20,8 +20,8 @@ import aiosqlite
 from fastapi import Depends, HTTPException, Request
 
 from asclepius.config import get_config
-from asclepius.db.connection import get_db
 from asclepius.share.service import get_session, session_active, touch_session
+from asclepius.share.state import get_share_db
 
 SHARE_COOKIE_NAME = "asclepius_share"
 SHARE_QUEUE_COOKIE_NAME = "asclepius_share_queue"
@@ -60,12 +60,16 @@ def session_ended(detail: str) -> HTTPException:
 
 async def get_share_session(
     request: Request,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ) -> dict:
     """Resolve a valid share session or raise 410 (see ``session_ended``).
 
+    ``db`` is the share connection (state store plus the export as
+    ``ex``). FastAPI caches the dependency per request, so the route
+    handler that also depends on :func:`get_share_db` gets the same one.
+
     The caller receives a dict with ``id`` (session_id), ``share_id``,
-    ``patient_id``, ``recipient_label``, and the two ``expires_at``
+    ``patient_display_name``, ``recipient_label``, and the two ``expires_at``
     columns so audit writes and quota lookups have everything they need
     without an extra SELECT. Bumps ``last_seen_at`` so the idle clock
     resets on every authenticated call.

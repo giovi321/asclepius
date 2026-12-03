@@ -3,6 +3,11 @@
 ``verify_otp`` is the OTP trust boundary: its attempt-counting, expiry,
 and burn-on-stale-state logic is moved here verbatim. Do not make it
 atomic or change the attempt logic here — that is a separate change.
+
+OTP rows (``otps``), the failure counter and timed lock (``share_state``)
+and the audit rows the daily email cap counts (``audit``) all live in the
+share state store. Every helper takes the share connection, or for the
+admin read-back a plain state connection.
 """
 
 from __future__ import annotations
@@ -43,7 +48,7 @@ async def _last_otp_age_seconds(db: aiosqlite.Connection, share_id: int) -> int 
     """
     cursor = await db.execute(
         """SELECT CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER)
-             FROM document_share_otps
+             FROM otps
             WHERE share_id = ?
             ORDER BY id DESC LIMIT 1""",
         (share_id,),
@@ -87,7 +92,7 @@ async def issue_otp(
             raise OtpCooldownError(cooldown_seconds - last_age)
 
     await db.execute(
-        """UPDATE document_share_otps
+        """UPDATE otps
               SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
             WHERE share_id = ? AND consumed_at IS NULL""",
         (share_id,),
@@ -95,7 +100,7 @@ async def issue_otp(
     code = generate_otp_code()
     stored_clear: str | None = None if delivery == "email" else encrypt_secret(code)
     await db.execute(
-        """INSERT INTO document_share_otps
+        """INSERT INTO otps
               (share_id, otp_hash, otp_clear, expires_at)
            VALUES (?, ?, ?, ?)""",
         (share_id, otp_digest(code), stored_clear, in_minutes(ttl_minutes)),
@@ -116,14 +121,14 @@ async def bump_consecutive_failures(db: aiosqlite.Connection, share_id: int) -> 
     revokes it.
     """
     await db.execute(
-        """UPDATE document_shares
-              SET consecutive_otp_failures = COALESCE(consecutive_otp_failures, 0) + 1
-            WHERE id = ?""",
+        """INSERT INTO share_state (share_id, consecutive_otp_failures) VALUES (?, 1)
+           ON CONFLICT(share_id) DO UPDATE
+              SET consecutive_otp_failures = COALESCE(consecutive_otp_failures, 0) + 1""",
         (share_id,),
     )
     await db.commit()
     cursor = await db.execute(
-        "SELECT consecutive_otp_failures FROM document_shares WHERE id = ?",
+        "SELECT consecutive_otp_failures FROM share_state WHERE share_id = ?",
         (share_id,),
     )
     row = await cursor.fetchone()
@@ -134,9 +139,9 @@ async def reset_consecutive_failures(db: aiosqlite.Connection, share_id: int) ->
     """Zero the per-share failure counter and clear any timed lock — call
     on successful verify."""
     await db.execute(
-        """UPDATE document_shares
+        """UPDATE share_state
               SET consecutive_otp_failures = 0, otp_locked_until = NULL
-            WHERE id = ?
+            WHERE share_id = ?
               AND (consecutive_otp_failures != 0 OR otp_locked_until IS NOT NULL)""",
         (share_id,),
     )
@@ -152,17 +157,40 @@ async def lock_share_otp(db: aiosqlite.Connection, share_id: int, minutes: int) 
     """
     until = in_minutes(minutes)
     await db.execute(
-        "UPDATE document_shares SET otp_locked_until = ? WHERE id = ?",
-        (until, share_id),
+        """INSERT INTO share_state (share_id, otp_locked_until) VALUES (?, ?)
+           ON CONFLICT(share_id) DO UPDATE SET otp_locked_until = excluded.otp_locked_until""",
+        (share_id, until),
     )
     await db.execute(
-        """UPDATE document_share_otps
+        """UPDATE otps
               SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
             WHERE share_id = ? AND consumed_at IS NULL""",
         (share_id,),
     )
     await db.commit()
     return until
+
+
+async def self_revoke_share(db: aiosqlite.Connection, share_id: int) -> None:
+    """Revoke a share from the share side (failure ceiling reached).
+
+    Sets ``share_state.self_revoked_at``, which makes the share inactive
+    on the next lookup, and revokes its live sessions. Core ingests the
+    flag, revokes the share in its own DB and rebuilds the export.
+    """
+    await db.execute(
+        """INSERT INTO share_state (share_id, self_revoked_at) VALUES (?, ?)
+           ON CONFLICT(share_id) DO UPDATE
+              SET self_revoked_at = COALESCE(self_revoked_at, excluded.self_revoked_at)""",
+        (share_id, utcnow_iso()),
+    )
+    await db.execute(
+        """UPDATE sessions
+              SET revoked_at = CURRENT_TIMESTAMP
+            WHERE share_id = ? AND revoked_at IS NULL""",
+        (share_id,),
+    )
+    await db.commit()
 
 
 def otp_lock_remaining_seconds(share: dict) -> int:
@@ -181,11 +209,12 @@ async def count_email_otps_today(db: aiosqlite.Connection, share_id: int) -> int
     """Count ``otp_email_sent`` audit rows for this share in the last 24 h.
 
     Used to enforce ``share.email_otp_daily_cap``. SQLite's
-    ``datetime('now','-1 day')`` and ``document_share_audit.created_at``
-    are both in UTC, so no timezone gymnastics are needed.
+    ``datetime('now','-1 day')`` and the state ``audit.created_at`` are
+    both in UTC, so no timezone gymnastics are needed. Core keeps ingested
+    audit rows in the state store for 25 h so this count stays whole.
     """
     cursor = await db.execute(
-        """SELECT COUNT(*) FROM document_share_audit
+        """SELECT COUNT(*) FROM audit
             WHERE share_id = ?
               AND action = 'otp_email_sent'
               AND created_at >= datetime('now', '-1 day')""",
@@ -211,7 +240,7 @@ async def verify_otp(
     """
     cursor = await db.execute(
         """SELECT id, otp_hash, expires_at, attempts, consumed_at
-             FROM document_share_otps
+             FROM otps
             WHERE share_id = ?
               AND consumed_at IS NULL
             ORDER BY id DESC LIMIT 1""",
@@ -225,7 +254,7 @@ async def verify_otp(
     if expires_at < now or attempts >= max_attempts or consumed_at is not None:
         # Burn the row regardless — no replay through stale state.
         await db.execute(
-            """UPDATE document_share_otps
+            """UPDATE otps
                   SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
                 WHERE id = ?""",
             (otp_id,),
@@ -234,7 +263,7 @@ async def verify_otp(
         return False
 
     await db.execute(
-        """UPDATE document_share_otps
+        """UPDATE otps
               SET attempts = attempts + 1
             WHERE id = ?""",
         (otp_id,),
@@ -245,7 +274,7 @@ async def verify_otp(
         return False
 
     await db.execute(
-        """UPDATE document_share_otps
+        """UPDATE otps
               SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
             WHERE id = ?""",
         (otp_id,),
@@ -260,7 +289,7 @@ async def get_active_otp_clear(db: aiosqlite.Connection, share_id: int) -> dict 
     consumed or expired."""
     cursor = await db.execute(
         """SELECT otp_clear, expires_at, attempts
-             FROM document_share_otps
+             FROM otps
             WHERE share_id = ?
               AND consumed_at IS NULL
               AND otp_clear IS NOT NULL

@@ -570,6 +570,11 @@ async def delete_doc(
     # no uploader stay admin-only.
     await require_document_access(db, doc, current_user, write=True)
 
+    # Checked before the delete: the cascade drops the share membership.
+    from asclepius.share import core_sync
+
+    in_active_share = await core_sync.document_in_active_share(db, doc_id)
+
     # If document is being processed, cancel it first — both cooperatively
     # and hard-cancel so an in-flight LLM request releases its gate slot.
     if doc["status"] in ("processing", "pending"):
@@ -674,6 +679,12 @@ async def delete_doc(
         get_client_ip(request),
     )
 
+    # A shared document leaves the share export now, not at the next
+    # reconcile tick. If the rebuild fails the export is removed (every
+    # share fails closed) and the loop republishes it.
+    if in_active_share:
+        await core_sync.rebuild_export_or_fail_closed()
+
     return {"status": "deleted", "document_id": doc_id}
 
 
@@ -706,6 +717,10 @@ async def move_doc(
 
     # Target: filing into a chart is a write, so owner/editor (or admin).
     await require_patient_access(db, body.patient_id, current_user, write=True)
+
+    from asclepius.share import core_sync
+
+    in_active_share = await core_sync.document_in_active_share(db, doc_id)
 
     config = get_config()
     vault_root = Path(config.vault.root_path)
@@ -807,6 +822,10 @@ async def move_doc(
         {"from_patient_id": doc.get("patient_id"), "to_patient_id": body.patient_id},
         get_client_ip(request),
     )
+    # A document moved to another patient leaves its shares (the export
+    # drops it); rebuild now so the doctor loses it before this returns.
+    if in_active_share:
+        await core_sync.rebuild_export_or_fail_closed()
     return await get_document(db, doc_id)
 
 

@@ -15,18 +15,34 @@ file, so cross-file constraints cannot hold. Core cleans up by
 
 Both sides run :func:`ensure_state_schema` at start; it only uses
 ``IF NOT EXISTS`` and is safe to call repeatedly.
+
+The share connection (:func:`open_share_db`, request dependency
+:func:`get_share_db`) is what every share route and share translate job
+uses, in core mode and in share mode alike: ``state.sqlite`` read-write as
+``main`` with ``export.sqlite`` attached read-only and immutable as
+``ex``. When no export is published (first start, or removed after a
+failed rebuild) an empty in-memory export is attached instead, so every
+share reads as unknown and the routes answer their usual constant-shape
+"invalid share" responses.
 """
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
 
 import aiosqlite
 
-from asclepius.db.connection import open_db
-from asclepius.share.paths import state_db_path
+from asclepius.db.connection import _apply_pragmas, open_db
+from asclepius.share.paths import export_db_path, state_db_path
+
+logger = logging.getLogger(__name__)
+
+# Schema name the export is attached under on the share connection.
+EXPORT_SCHEMA = "ex"
 
 STATE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS share_state (
@@ -159,11 +175,80 @@ async def ensure_state_schema(path: str | Path | None = None) -> None:
         await db.commit()
 
 
+# State files whose schema this process already ensured. Re-checked when
+# the file disappears (a wiped state directory is recreated empty).
+_schema_ready: set[str] = set()
+
+
+async def _ensure_ready(target: Path) -> None:
+    key = str(target)
+    if key in _schema_ready and target.is_file():
+        return
+    await ensure_state_schema(target)
+    _schema_ready.add(key)
+
+
 @asynccontextmanager
 async def open_state_db(
     path: str | Path | None = None,
 ) -> AsyncGenerator[aiosqlite.Connection, None]:
-    """Open a PRAGMA-correct connection to the state store."""
+    """Open a PRAGMA-correct connection to the state store (no export
+    attached). Creates the schema on first use."""
     target = Path(path) if path is not None else state_db_path()
+    await _ensure_ready(target)
     async with open_db(str(target)) as db:
+        yield db
+
+
+async def _attach_export(db: aiosqlite.Connection, export: Path) -> bool:
+    """Attach the published export as ``ex``. Returns False when an empty
+    in-memory export was attached instead (none published, unreadable, or
+    a schema version this code does not know)."""
+    from asclepius.share.export import EXPORT_SCHEMA_VERSION, empty_export_ddl
+
+    if export.is_file():
+        uri = export.resolve().as_uri() + "?mode=ro&immutable=1"
+        try:
+            await db.execute(f"ATTACH DATABASE ? AS {EXPORT_SCHEMA}", (uri,))
+            cursor = await db.execute(
+                f"SELECT value FROM {EXPORT_SCHEMA}.meta WHERE key = 'schema_version'"
+            )
+            row = await cursor.fetchone()
+            if row is not None and str(row[0]) == str(EXPORT_SCHEMA_VERSION):
+                return True
+            logger.warning("Share export has an unknown schema version; serving none")
+        except sqlite3.Error as exc:
+            logger.warning("Share export unreadable (%s); serving none", type(exc).__name__)
+        try:
+            await db.execute(f"DETACH DATABASE {EXPORT_SCHEMA}")
+        except sqlite3.Error:
+            pass
+    await db.execute(f"ATTACH DATABASE ':memory:' AS {EXPORT_SCHEMA}")
+    await db.executescript(empty_export_ddl(EXPORT_SCHEMA))
+    return False
+
+
+@asynccontextmanager
+async def open_share_db(
+    state_path: str | Path | None = None,
+    export_path: str | Path | None = None,
+) -> AsyncGenerator[aiosqlite.Connection, None]:
+    """The share connection: state read-write, export attached read-only.
+
+    ``immutable=1`` is safe because core never changes a published export
+    in place, it renames a new file over it; one connection per request
+    therefore always reads one consistent export.
+    """
+    state = Path(state_path) if state_path is not None else state_db_path()
+    export = Path(export_path) if export_path is not None else export_db_path()
+    await _ensure_ready(state)
+    async with aiosqlite.connect(state.resolve().as_uri(), uri=True) as db:
+        await _apply_pragmas(db)
+        await _attach_export(db, export)
+        yield db
+
+
+async def get_share_db() -> AsyncGenerator[aiosqlite.Connection, None]:
+    """FastAPI dependency: the share connection for one request."""
+    async with open_share_db() as db:
         yield db

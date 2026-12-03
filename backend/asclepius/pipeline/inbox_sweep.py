@@ -93,8 +93,20 @@ async def _is_dicom_already_ingested(path: Path, db: aiosqlite.Connection) -> bo
         except (ValueError, OSError):
             hinted_patient_id = None
 
+    # Same uploader scoping as ``process_dicom`` so both compute one path.
+    uploader_id: int | None = None
+    user_sidecar = Path(str(path) + ".user_hint")
+    if user_sidecar.exists():
+        try:
+            uploader_id = int(user_sidecar.read_text().strip())
+        except (ValueError, OSError):
+            uploader_id = None
+    from asclepius.authz import accessible_patient_ids
+
+    allowed_patients = await accessible_patient_ids(db, uploader_id, write=True)
+
     patient_id: int | None = None
-    if hinted_patient_id:
+    if hinted_patient_id and (allowed_patients is None or hinted_patient_id in allowed_patients):
         cursor = await db.execute(
             "SELECT id FROM patients WHERE id = ?",
             (hinted_patient_id,),
@@ -104,7 +116,7 @@ async def _is_dicom_already_ingested(path: Path, db: aiosqlite.Connection) -> bo
     if patient_id is None and patient_name:
         from asclepius.pipeline.extractor import _match_patient
 
-        patient_id = await _match_patient(db, patient_name)
+        patient_id = await _match_patient(db, patient_name, allowed_patients)
 
     patient_slug: str | None = None
     if patient_id:

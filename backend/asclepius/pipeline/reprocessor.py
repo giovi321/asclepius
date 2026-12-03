@@ -574,7 +574,7 @@ async def _reprocess_vision_llm(
             # run type-specific extraction on the vision-produced OCR text to
             # capture lab_results / medications / diagnoses / etc.
             try:
-                context = await build_extraction_context(db)
+                context = await build_extraction_context(db, doc_id)
                 type_extraction = await _extract_type_specific(
                     llm,
                     ocr_text,

@@ -70,12 +70,15 @@ _AUTH_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limit():
-    """Clear the in-process login rate limiter between tests."""
+    """Clear the in-process login and chat rate limiters between tests."""
     from asclepius.auth import rate_limit
+    from asclepius.chat import rate_limit as chat_rate_limit
 
     rate_limit._attempts.clear()
+    chat_rate_limit.reset()
     yield
     rate_limit._attempts.clear()
+    chat_rate_limit.reset()
 
 
 @pytest_asyncio.fixture
@@ -189,17 +192,14 @@ async def make_user_client(app, db_path):
             uid = cur.lastrowid
             for pid, prole in (patient_grants or {}).items():
                 await conn.execute(
-                    "INSERT INTO user_patient_access (user_id, patient_id, role) "
-                    "VALUES (?, ?, ?)",
+                    "INSERT INTO user_patient_access (user_id, patient_id, role) VALUES (?, ?, ?)",
                     (uid, pid, prole),
                 )
             await conn.commit()
 
         transport = ASGITransport(app=app)
         ac = AsyncClient(transport=transport, base_url="http://test", headers=_AUTH_HEADERS)
-        resp = await ac.post(
-            "/api/auth/login", json={"username": username, "password": password}
-        )
+        resp = await ac.post("/api/auth/login", json={"username": username, "password": password})
         assert resp.status_code == 200, resp.text
         created.append(ac)
         return ac, uid

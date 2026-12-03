@@ -70,7 +70,7 @@ async def chunked_extract_and_store(
         total_chunks,
     )
 
-    context = await build_extraction_context(db)
+    context = await build_extraction_context(db, doc_id)
 
     # Phase 1 — classify on chunk 1. One cheap short-schema call; qwen
     # reliably hits this even on hardware that struggled with the full
@@ -269,7 +269,7 @@ async def _extract_type_chunk_with_bisect(
 
     mid = len(chunk_pages) // 2
     logger.warning(
-        "Doc %d chunk pages %d-%d: output truncated — bisecting into " "pages %d-%d and %d-%d",
+        "Doc %d chunk pages %d-%d: output truncated — bisecting into pages %d-%d and %d-%d",
         doc_id,
         page_start,
         page_start + len(chunk_pages) - 1,
@@ -530,7 +530,7 @@ async def _run_sectioning(
     if section_extraction is None:
         return await chunked_extract_and_store(db, llm, doc_id, ocr_text, config)
 
-    context = await build_extraction_context(db)
+    context = await build_extraction_context(db, doc_id)
     try:
         classification = await llm.classify(ocr_text[:5000], context)
     except Exception:

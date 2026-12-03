@@ -78,7 +78,58 @@ async def require_patient_access(
     if not role:
         raise HTTPException(status_code=403, detail="No access to this patient")
     if write and role not in _WRITE_ROLES:
-        raise HTTPException(
-            status_code=403, detail="Insufficient permissions for this patient"
-        )
+        raise HTTPException(status_code=403, detail="Insufficient permissions for this patient")
     return role
+
+
+async def require_event_on_patient(
+    db: aiosqlite.Connection,
+    event_id: int,
+    patient_id: int | None,
+) -> None:
+    """Raise 400 unless ``event_id`` names a medical event of ``patient_id``.
+
+    Documents carry an ``event_id`` that list/detail views join back to
+    ``medical_events`` (title, type, colour). Accepting any id let a caller
+    attach another patient's event to their own document and read its title
+    back. An unknown id and a foreign id get the same answer so the check is
+    not an existence oracle.
+    """
+    cursor = await db.execute("SELECT patient_id FROM medical_events WHERE id = ?", (event_id,))
+    row = await cursor.fetchone()
+    if row is None or patient_id is None or row[0] != patient_id:
+        raise HTTPException(status_code=400, detail="Event does not belong to this patient")
+
+
+async def accessible_patient_ids(
+    db: aiosqlite.Connection,
+    user_id: int | None,
+    *,
+    write: bool = False,
+) -> set[int] | None:
+    """Patients ``user_id`` may act on, or ``None`` when unrestricted.
+
+    ``None`` (no restriction) is returned for admins and for ``user_id is
+    None``: documents without an uploader come from files dropped into the
+    inbox by whoever operates the server, which is admin-equivalent. With
+    ``write=True`` only owner/editor grants count.
+    """
+    if user_id is None:
+        return None
+    cursor = await db.execute("SELECT role FROM users WHERE id = ?", (user_id,))
+    row = await cursor.fetchone()
+    if row is None:
+        return set()
+    if row[0] == "admin":
+        return None
+    if write:
+        cursor = await db.execute(
+            "SELECT patient_id FROM user_patient_access "
+            "WHERE user_id = ? AND role IN ('owner', 'editor')",
+            (user_id,),
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT patient_id FROM user_patient_access WHERE user_id = ?", (user_id,)
+        )
+    return {int(r[0]) for r in await cursor.fetchall()}

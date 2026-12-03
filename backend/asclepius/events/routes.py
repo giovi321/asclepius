@@ -27,8 +27,9 @@ async def _event_with_access(
     """Load an event and enforce access, or raise 404/403.
 
     Admins see everything. Non-admins need an explicit ``user_patient_access``
-    grant on the event's patient. ``require_delete`` additionally rejects the
-    viewer role, mirroring the ``/api/documents`` DELETE rule.
+    grant on the event's patient. ``require_delete`` (used by every mutating
+    handler, not only DELETE) additionally rejects the viewer role, mirroring
+    the ``/api/documents`` write rule.
     """
     cursor = await db.execute("SELECT * FROM medical_events WHERE id = ?", (event_id,))
     row = await cursor.fetchone()
@@ -37,17 +38,18 @@ async def _event_with_access(
     event = dict(row)
     # Access goes through the canonical authz helper. ``require_delete`` maps
     # to write access (viewers are rejected); ordinary access allows any grant.
-    await require_patient_access(
-        db, event["patient_id"], current_user, write=require_delete
-    )
+    await require_patient_access(db, event["patient_id"], current_user, write=require_delete)
     return event
 
 
 async def _require_patient_access(
-    db: aiosqlite.Connection, patient_id: int, current_user: dict
+    db: aiosqlite.Connection, patient_id: int, current_user: dict, *, write: bool = False
 ) -> None:
-    """Enforce that the caller may act on ``patient_id`` (admin or any grant)."""
-    await require_patient_access(db, patient_id, current_user)
+    """Enforce that the caller may act on ``patient_id``.
+
+    Read: admin or any grant. ``write=True``: admin or an owner/editor grant.
+    """
+    await require_patient_access(db, patient_id, current_user, write=write)
 
 
 async def _require_document_in_event_patient(
@@ -278,7 +280,7 @@ async def create_event(
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
-    await _require_patient_access(db, body.patient_id, current_user)
+    await _require_patient_access(db, body.patient_id, current_user, write=True)
     cursor = await db.execute(
         """INSERT INTO medical_events
            (patient_id, title, event_type, description, date_start, date_end,
@@ -312,7 +314,7 @@ async def update_event(
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
-    await _event_with_access(db, event_id, current_user)
+    await _event_with_access(db, event_id, current_user, require_delete=True)
     updates = {}
     for field in body.model_fields_set:
         value = getattr(body, field)
@@ -376,7 +378,7 @@ async def link_document_to_event(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     """Link a document to a medical event."""
-    event = await _event_with_access(db, event_id, current_user)
+    event = await _event_with_access(db, event_id, current_user, require_delete=True)
     await _require_document_in_event_patient(db, body.document_id, event)
     try:
         await db.execute(
@@ -403,7 +405,7 @@ async def unlink_document_from_event(
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
-    event = await _event_with_access(db, event_id, current_user)
+    event = await _event_with_access(db, event_id, current_user, require_delete=True)
     await _require_document_in_event_patient(db, document_id, event)
     await db.execute(
         "DELETE FROM document_event_links WHERE event_id = ? AND document_id = ?",
@@ -459,7 +461,7 @@ async def suggest_events_for_document(
 
     events_text = (
         "\n".join(
-            f"- ID {e['id']}: \"{e['title']}\" ({e['event_type']}, {e.get('date_start', '?')} to {e.get('date_end', 'ongoing' if e.get('is_ongoing') else '?')})"
+            f'- ID {e["id"]}: "{e["title"]}" ({e["event_type"]}, {e.get("date_start", "?")} to {e.get("date_end", "ongoing" if e.get("is_ongoing") else "?")})'
             + (f" — {e.get('diagnosis_text', '')}" if e.get("diagnosis_text") else "")
             for e in existing_events
         )
@@ -469,11 +471,11 @@ async def suggest_events_for_document(
     prompt = f"""Given this medical document, determine which medical event it belongs to.
 
 Document info:
-- Type: {doc.get('doc_type', 'unknown')}
-- Date: {best_date(doc) or 'unknown'}
-- Doctor: {doc.get('doctor_name', 'unknown')}
-- Facility: {doc.get('facility_name', 'unknown')}
-- Summary: {doc.get('summary_en', 'N/A')}
+- Type: {doc.get("doc_type", "unknown")}
+- Date: {best_date(doc) or "unknown"}
+- Doctor: {doc.get("doctor_name", "unknown")}
+- Facility: {doc.get("facility_name", "unknown")}
+- Summary: {doc.get("summary_en", "N/A")}
 
 Existing medical events for this patient:
 {events_text}

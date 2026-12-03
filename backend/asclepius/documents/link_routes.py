@@ -54,7 +54,7 @@ async def link_documents(
     # The caller must be able to see BOTH documents, otherwise linking would
     # leak the existence (and, via GET /links, the metadata) of a document on
     # another patient's chart.
-    await require_document_access(db, source, current_user)
+    await require_document_access(db, source, current_user, write=True)
     await require_document_access(db, target, current_user)
 
     # Check for existing link in either direction
@@ -111,7 +111,7 @@ async def delete_link(
     doc = await get_document(db, doc_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
-    await require_document_access(db, doc, current_user)
+    await require_document_access(db, doc, current_user, write=True)
 
     cursor = await db.execute(
         "SELECT id FROM document_links WHERE id = ? AND (source_document_id = ? OR target_document_id = ?)",

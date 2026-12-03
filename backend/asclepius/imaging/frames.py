@@ -10,7 +10,6 @@ from pathlib import Path
 from fastapi import HTTPException
 
 import aiosqlite
-from asclepius.authz import require_patient_access
 from asclepius.config import get_config
 
 # DICOM file extensions used when scanning a series folder for frames.
@@ -30,7 +29,8 @@ async def _series_folder_with_access(
     DICOM frames for any patient by guessing study/series IDs.
     """
     cursor = await db.execute(
-        """SELECT se.folder_path AS folder_path, st.patient_id AS patient_id
+        """SELECT se.folder_path AS folder_path, st.patient_id AS patient_id,
+                  st.document_id AS document_id
            FROM imaging_series se
            JOIN imaging_studies st ON se.study_id = st.id
            WHERE se.id = ? AND se.study_id = ?""",
@@ -40,9 +40,9 @@ async def _series_folder_with_access(
     if not row:
         raise HTTPException(status_code=404, detail="Series not found")
 
-    patient_id = row["patient_id"]
-    if patient_id:
-        await require_patient_access(db, patient_id, current_user)
+    from asclepius.imaging.service import require_study_access
+
+    await require_study_access(db, row["patient_id"], row["document_id"], current_user)
     return row["folder_path"]
 
 

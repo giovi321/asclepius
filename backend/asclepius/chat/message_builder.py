@@ -212,16 +212,25 @@ async def match_document_rows(
     return ids
 
 
-async def fetch_sources(db: aiosqlite.Connection, doc_ids: list[int]) -> list[dict]:
-    """Look up display metadata for the doc ids referenced in a SQL result."""
+async def fetch_sources(
+    db: aiosqlite.Connection, doc_ids: list[int], patient_id: int | None = None
+) -> list[dict]:
+    """Look up display metadata for the doc ids referenced in a SQL result.
+
+    The ids come from model-generated SQL (``SELECT 5 AS document_id`` is
+    valid output), so in a patient chat they are re-checked against the
+    patient: ids of other patients' documents are dropped.
+    """
     if not doc_ids:
         return []
     placeholders = ",".join("?" * len(doc_ids))
-    cursor = await db.execute(
-        f"""SELECT id, original_filename, doc_type, event_date
-            FROM documents WHERE id IN ({placeholders})""",
-        doc_ids,
-    )
+    sql = f"""SELECT id, original_filename, doc_type, event_date
+            FROM documents WHERE id IN ({placeholders})"""
+    params: list = list(doc_ids)
+    if patient_id is not None:
+        sql += " AND patient_id = ?"
+        params.append(patient_id)
+    cursor = await db.execute(sql, params)
     by_id = {r["id"]: dict(r) for r in await cursor.fetchall()}
     sources: list[dict] = []
     for doc_id in doc_ids:

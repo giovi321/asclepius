@@ -444,7 +444,7 @@ async def process_file(file_path: str, config: AppConfig) -> None:
                 # Still run Phase 2 type-specific extraction on the vision OCR
                 # text to capture lab_results / medications / diagnoses / etc.
                 try:
-                    context = await build_extraction_context(db)
+                    context = await build_extraction_context(db, doc_id)
                     type_extraction = await _extract_type_specific(
                         llm,
                         ocr_text,

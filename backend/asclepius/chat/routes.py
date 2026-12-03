@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 import aiosqlite
 from asclepius.auth.session import get_current_user
+from asclepius.chat import rate_limit as chat_rate_limit
 from asclepius.chat.service import chat_with_rag
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
@@ -34,6 +35,17 @@ async def chat(
         role = await check_patient_access(db, current_user["id"], body.patient_id)
         if not role:
             raise HTTPException(status_code=403, detail="No access to this patient")
+
+    limited = chat_rate_limit.check_and_record(current_user["id"])
+    if limited is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Too many chat requests, wait a minute and try again"
+                if limited == "minute"
+                else "Daily chat limit reached, try again tomorrow"
+            ),
+        )
 
     config = get_config()
     llm = _build_general_llm_provider(config)

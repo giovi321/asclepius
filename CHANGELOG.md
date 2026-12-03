@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Core access control:
+  - Vault `/tree`, `DELETE /file` and `/move` authorize the resolved path and
+    reject `..` segments, so a non-admin can no longer list, delete or move
+    another patient's files through `inbox/user-<id>/../..`.
+  - Document delete never builds a path from `original_filename` (now
+    validated on PATCH); move, relink and replace stay within what the caller
+    owns; moving an unclassified document needs write access on it.
+  - DICOM tags used in study paths are validated and the destination is
+    checked to be inside the vault.
+  - Unclassified imaging studies are visible only to admins and the uploader;
+    study edits, links and reports need write access.
+  - Chat runs model-written SQL on a read-only connection where a patient chat
+    only sees that patient's rows and `users`/`sessions` are unreachable,
+    with a 5 s statement timeout and a per-user rate limit (10/min, 300/day).
+  - Uploads check access before writing; duplicate replies only identify the
+    existing document to callers who can open it.
+  - LLM extraction and patient auto-assign only see patients the uploader can
+    write; LIKE wildcards in name matching are escaped.
+  - A password or role change ends that user's sessions.
+  - Viewers can no longer upload, edit events or change document links.
+
 - Doctor share surface hardening:
   - The share container serves a share-only frontend build (no admin pages,
     routes or API calls) and never serves `/openapi.json`, `/docs` or

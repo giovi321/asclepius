@@ -59,6 +59,9 @@ WORKDIR /app
 # the ``asclepius`` package described by pyproject.toml.
 COPY backend/ .
 COPY --from=frontend-build /frontend/dist /app/static
+# Share-only bundle: the public share container (ASCLEPIUS_MODE=share)
+# serves this instead of the full admin app.
+COPY --from=frontend-build /frontend/dist-share /app/static-share
 COPY config/ /app/bundled_config/
 # Knowledge bases (LOINC / ATC / ICD-10 lookup tables) used by auto-merge —
 # separate from seeds because they're read-only side indexes loaded into

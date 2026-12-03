@@ -11,6 +11,7 @@ import ErrorBoundary from "@/components/ErrorBoundary";
 import LoginPage from "@/pages/LoginPage";
 import ShareModeIdle from "@/pages/share/ShareModeIdle";
 import { ShareSessionProvider } from "@/contexts/ShareSessionContext";
+import ShareApp from "@/ShareApp";
 
 const SetupWizardPage = lazy(() => import("@/pages/SetupWizardPage"));
 const DashboardPage = lazy(() => import("@/pages/DashboardPage"));
@@ -156,37 +157,7 @@ export default function App() {
   // logo immediately rather than a brief flash of the login form.
   if (mode === null) return <ShareModeIdle />;
 
-  if (mode === "share") {
-    return (
-      <Routes>
-        <Route
-          path="/share"
-          element={
-            <ShareSessionProvider>
-              <Outlet />
-            </ShareSessionProvider>
-          }
-        >
-          <Route index element={<ShareLandingPage />} />
-          <Route
-            path="dashboard"
-            element={page("Share dashboard", <ShareDashboardPage />)}
-          />
-          <Route
-            path="documents/:id"
-            element={page("Share document", <ShareDocumentPage />)}
-          />
-          <Route
-            path="waiting"
-            element={page("Share waiting", <ShareWaitingPage />)}
-          />
-          <Route path=":token/verify" element={<ShareVerifyPage />} />
-          <Route path=":token" element={<ShareLandingPage />} />
-        </Route>
-        <Route path="*" element={<ShareModeIdle />} />
-      </Routes>
-    );
-  }
+  if (mode === "share") return <ShareApp />;
 
   return (
     <Routes>

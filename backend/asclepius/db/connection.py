@@ -7,9 +7,14 @@ from typing import AsyncGenerator
 
 import aiosqlite
 
-from asclepius.config import get_config
+from asclepius.config import get_config, run_mode
 
 _db_path: str | None = None
+
+
+class NoCoreDatabaseError(RuntimeError):
+    """Raised when share mode asks for the core database: the share
+    container has none (it reads the export and its own state store)."""
 
 
 def set_db_path(path: str) -> None:
@@ -18,7 +23,14 @@ def set_db_path(path: str) -> None:
 
 
 def get_db_path() -> str:
-    """Return the active database path without opening a connection."""
+    """Return the active database path without opening a connection.
+
+    Raises :class:`NoCoreDatabaseError` in share mode, so no share-mode
+    code path can open (or create) a core database by accident. Share code
+    opens the state store and the export by explicit path.
+    """
+    if run_mode() == "share":
+        raise NoCoreDatabaseError("share mode has no core database")
     config = get_config()
     return _db_path or config.database.path
 
@@ -67,7 +79,7 @@ async def open_db(
     before the connection may ``ATTACH`` another database by URI.
     """
     if path is None:
-        path = _db_path or get_config().database.path
+        path = get_db_path()
     async with aiosqlite.connect(path, uri=uri) as db:
         await _apply_pragmas(db)
         yield db

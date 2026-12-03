@@ -18,7 +18,7 @@ import secrets
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.test_share_e2e import _create_share, _seed_minimal
+from tests.test_share_e2e import _create_share, _seed_minimal, _state_db
 from tests.test_share_hardening import CSRF, _admin, _db
 
 CORE = "ASCLEPIUS_SECRET_KEY"
@@ -216,16 +216,23 @@ def test_foreign_digests_are_not_current(stored):
 # ── Pending OTP after a key change: degrade, never 500 ───────────────
 
 
-def _pending_otp(db_path, share_id):
-    conn = _db(db_path)
+def _pending_otp(share_id):
+    """Newest OTP row of the share in the state store."""
+    state = _state_db()
     try:
-        return conn.execute(
-            "SELECT id, otp_clear, consumed_at FROM document_share_otps"
+        return state.execute(
+            "SELECT id, otp_clear, consumed_at FROM otps"
             " WHERE share_id = ? ORDER BY id DESC LIMIT 1",
             (share_id,),
         ).fetchone()
     finally:
-        conn.close()
+        state.close()
+
+
+def _active_otp(client, seed, share_id):
+    res = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed))
+    assert res.status_code == 200, res.text
+    return res.json()["active_otp"]
 
 
 def test_pending_manual_otp_is_burned_after_share_key_change(share_app, monkeypatch):
@@ -237,40 +244,87 @@ def test_pending_manual_otp_is_burned_after_share_key_change(share_app, monkeypa
         share_id = res.json()["share_id"]
         token = res.json()["share_url"].rsplit("/", 1)[-1]
         assert client.post(f"/api/share/{token}/request-otp", headers=CSRF).status_code == 204
-        code = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed)).json()[
-            "active_otp"
-        ]["code"]
+        code = _active_otp(client, seed, share_id)["code"]
 
         monkeypatch.setenv(SHARE, "new-share-key-" + "b" * 40)
 
         # Admin read-back: no code, no error.
-        res = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed))
+        assert _active_otp(client, seed, share_id) is None
+        res = client.get(
+            f"/api/shares/{share_id}/audit",
+            params={"include_active_otp": True},
+            cookies=_admin(seed),
+        )
         assert res.status_code == 200, res.text
         assert res.json()["active_otp"] is None
-        res = client.get(f"/api/shares/{share_id}/audit", cookies=_admin(seed))
-        assert res.status_code == 200, res.text
 
         # Verify with the right old code: a form error, and the row is burned.
         res = client.post(f"/api/share/{token}/verify-otp", json={"code": code}, headers=CSRF)
         assert res.status_code == 422, res.text
-        assert _pending_otp(db_path, share_id)["consumed_at"] is not None
+        assert _pending_otp(share_id)["consumed_at"] is not None
 
         # A fresh code under the new key works.
         assert client.post(f"/api/share/{token}/request-otp", headers=CSRF).status_code == 204
-        new_code = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed)).json()[
-            "active_otp"
-        ]["code"]
+        new_code = _active_otp(client, seed, share_id)["code"]
         res = client.post(f"/api/share/{token}/verify-otp", json={"code": new_code}, headers=CSRF)
         assert res.status_code == 200, res.text
 
 
-def test_legacy_core_key_otp_row_is_burned(share_app):
-    """A pending row written before the share key existed (unprefixed
-    digest, ``otp_clear`` under the core key) is treated as no code."""
+def _legacy_otp_values(code: str) -> tuple[str, str]:
+    """``(otp_hash, otp_clear)`` as the code before the share key wrote
+    them: an unprefixed HMAC under the core key and ``otp_clear`` under the
+    core-key Fernet."""
     import hashlib
     import hmac
 
     from asclepius.share.atrest import encrypt_secret
+
+    return (
+        hmac.new(b"x" * 64, code.encode(), hashlib.sha256).hexdigest(),
+        encrypt_secret(code),
+    )
+
+
+def test_legacy_core_key_otp_row_is_burned(share_app):
+    """A pending row in the state store written under the core key is
+    treated as no code."""
+    app, vault, db_path = share_app
+    with TestClient(app) as client:
+        seed = _seed_minimal(db_path, vault)
+        res = _create_share(client, seed, otp_delivery="manual", contact="phone")
+        share_id = res.json()["share_id"]
+        token = res.json()["share_url"].rsplit("/", 1)[-1]
+
+        legacy_hash, legacy_clear = _legacy_otp_values("654321")
+        state = _state_db()
+        try:
+            state.execute(
+                "INSERT INTO otps (share_id, otp_hash, otp_clear, expires_at)"
+                " VALUES (?, ?, ?, '2999-01-01T00:00:00')",
+                (share_id, legacy_hash, legacy_clear),
+            )
+            state.commit()
+        finally:
+            state.close()
+
+        assert _active_otp(client, seed, share_id) is None
+        res = client.post(f"/api/share/{token}/verify-otp", json={"code": "654321"}, headers=CSRF)
+        assert res.status_code == 422, res.text
+        row = _pending_otp(share_id)
+        assert row["consumed_at"] is not None
+        assert row["otp_clear"] is None
+
+
+def test_upgrade_copies_legacy_otp_which_then_burns(share_app):
+    """Upgrade path end to end: a pending manual OTP in the core table,
+    keyed with the core key, goes through the one-time state copy; the
+    admin then sees no code and the doctor's correct old code burns with
+    422, never a 500."""
+    import asyncio
+
+    from asclepius.db.connection import open_db
+    from asclepius.db.init import _run_once
+    from asclepius.share.core_sync import LEGACY_STATE_COPY_KEY, copy_legacy_state
 
     app, vault, db_path = share_app
     with TestClient(app) as client:
@@ -279,24 +333,35 @@ def test_legacy_core_key_otp_row_is_burned(share_app):
         share_id = res.json()["share_id"]
         token = res.json()["share_url"].rsplit("/", 1)[-1]
 
-        legacy_hash = hmac.new(b"x" * 64, b"654321", hashlib.sha256).hexdigest()
-        conn = _db(db_path)
-        try:
-            conn.execute(
-                "INSERT INTO document_share_otps (share_id, otp_hash, otp_clear, expires_at)"
-                " VALUES (?, ?, ?, '2999-01-01T00:00:00')",
-                (share_id, legacy_hash, encrypt_secret("654321")),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+    legacy_hash, legacy_clear = _legacy_otp_values("135790")
+    core = _db(db_path)
+    try:
+        core.execute(
+            "INSERT INTO document_share_otps (share_id, otp_hash, otp_clear, expires_at)"
+            " VALUES (?, ?, ?, '2999-01-01T00:00:00')",
+            (share_id, legacy_hash, legacy_clear),
+        )
+        core.execute("DELETE FROM schema_migrations WHERE key = ?", (LEGACY_STATE_COPY_KEY,))
+        core.commit()
+    finally:
+        core.close()
 
-        res = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed))
-        assert res.status_code == 200, res.text
-        assert res.json()["active_otp"] is None
+    async def _copy():
+        async with open_db(str(db_path)) as db:
+            await _run_once(db, LEGACY_STATE_COPY_KEY, copy_legacy_state)
 
-        res = client.post(f"/api/share/{token}/verify-otp", json={"code": "654321"}, headers=CSRF)
+    asyncio.run(_copy())
+    copied = _pending_otp(share_id)
+    assert copied is not None and copied["consumed_at"] is None
+
+    with TestClient(app) as client:
+        assert _active_otp(client, seed, share_id) is None
+        res = client.post(f"/api/share/{token}/verify-otp", json={"code": "135790"}, headers=CSRF)
         assert res.status_code == 422, res.text
-        row = _pending_otp(db_path, share_id)
-        assert row["consumed_at"] is not None
-        assert row["otp_clear"] is None
+        row = _pending_otp(share_id)
+        assert row["consumed_at"] is not None and row["otp_clear"] is None
+        # The doctor asks again and gets in.
+        assert client.post(f"/api/share/{token}/request-otp", headers=CSRF).status_code == 204
+        code = _active_otp(client, seed, share_id)["code"]
+        res = client.post(f"/api/share/{token}/verify-otp", json={"code": code}, headers=CSRF)
+        assert res.status_code == 200, res.text

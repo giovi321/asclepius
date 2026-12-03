@@ -139,9 +139,7 @@ async def test_m1_callback_rejects_nonce_mismatch(unauthed_client, oidc_idp):
     assert resp.status_code == 400
 
 
-async def test_m1_existing_user_backfilled_then_bound_on_sub(
-    unauthed_client, oidc_idp, db_path
-):
+async def test_m1_existing_user_backfilled_then_bound_on_sub(unauthed_client, oidc_idp, db_path):
     q = await _oidc_start(unauthed_client, oidc_idp)
     resp = await unauthed_client.get(f"/api/auth/oidc/callback?code=c&state={q['state'][0]}")
     assert resp.status_code == 307, resp.text
@@ -275,3 +273,456 @@ def test_x5_published_ports_default_to_loopback_but_stay_configurable():
             assert port.startswith("${ASCLEPIUS_HOST_IP:-127.0.0.1}:"), port
         env = services[name]["environment"]
         assert any(e.startswith("ASCLEPIUS_TRUSTED_PROXY_COUNT=") for e in env)
+
+
+# ── M7: provider / SMTP test endpoints ───────────────────────────────────
+
+
+async def _save_llm_provider(client, **fields):
+    entry = {
+        "id": "llm-a",
+        "name": "OpenAI",
+        "type": "openai",
+        "base_url": "https://api.openai.example/v1",
+        "api_key": "sk-stored-secret",
+        "model": "gpt",
+        "enabled": True,
+    }
+    entry.update(fields)
+    resp = await client.put("/api/settings/llm-providers", json=[entry])
+    return resp
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "http://metadata.google.internal/computeMetadata/v1",
+        "file:///etc/passwd",
+        "http://[fe80::1]/",
+        "http://0.0.0.0:11434",
+    ],
+)
+async def test_m7_provider_base_url_rejects_metadata_and_odd_schemes(client, url):
+    resp = await _save_llm_provider(client, id="llm-new", base_url=url)
+    assert resp.status_code == 400
+    resp = await client.post(
+        "/api/settings/test-llm-provider",
+        json={"provider": {"id": "x", "name": "x", "type": "openai", "base_url": url}},
+    )
+    assert resp.status_code == 400
+
+
+async def test_m7_lan_and_loopback_providers_still_allowed(client):
+    resp = await _save_llm_provider(
+        client, id="llm-lan", type="ollama", base_url="http://192.168.1.20:11434", api_key=""
+    )
+    assert resp.status_code == 200
+    resp = await _save_llm_provider(
+        client, id="llm-lo", type="ollama", base_url="http://127.0.0.1:11434", api_key=""
+    )
+    assert resp.status_code == 200
+
+
+async def test_m7_stored_key_not_sent_to_new_base_url(client, monkeypatch):
+    from asclepius.settings import provider_routes
+
+    assert (await _save_llm_provider(client)).status_code == 200
+    sent = []
+
+    async def fake_probe(eff_type, base_url, api_key, model, **kw):
+        sent.append((base_url, api_key))
+        return {"ok": True}
+
+    monkeypatch.setattr(provider_routes, "_probe_metadata", fake_probe)
+    # Inline test with the saved id, blank key, attacker URL.
+    resp = await client.post(
+        "/api/settings/test-llm-provider",
+        json={
+            "provider": {
+                "id": "llm-a",
+                "name": "OpenAI",
+                "type": "openai",
+                "base_url": "https://attacker.example/v1",
+                "api_key": "",
+                "model": "gpt",
+            }
+        },
+    )
+    assert all(key != "sk-stored-secret" for _url, key in sent), sent
+    # Same URL: the stored key is reused.
+    resp = await client.post(
+        "/api/settings/test-llm-provider",
+        json={
+            "provider": {
+                "id": "llm-a",
+                "type": "openai",
+                "base_url": "https://api.openai.example/v1/",
+                "model": "gpt",
+            }
+        },
+    )
+    assert resp.status_code == 200
+    assert sent[-1] == ("https://api.openai.example/v1/", "sk-stored-secret")
+
+
+async def test_m7_credential_key_not_sent_to_inline_base_url(client, monkeypatch):
+    from asclepius.settings import provider_routes
+
+    resp = await client.put(
+        "/api/settings/credentials",
+        json=[
+            {
+                "id": "cred-1",
+                "name": "OpenAI",
+                "type": "openai",
+                "base_url": "",
+                "api_key": "sk-cred-secret",
+            }
+        ],
+    )
+    assert resp.status_code == 200, resp.text
+    sent = []
+
+    async def fake_probe(eff_type, base_url, api_key, model, **kw):
+        sent.append((base_url, api_key))
+        return {"ok": True}
+
+    monkeypatch.setattr(provider_routes, "_probe_metadata", fake_probe)
+    resp = await client.post(
+        "/api/settings/test-llm-provider",
+        json={
+            "provider": {
+                "id": "brand-new",
+                "name": "x",
+                "type": "openai",
+                "credential_id": "cred-1",
+                "base_url": "https://attacker.example/v1",
+            }
+        },
+    )
+    assert resp.status_code == 400
+    assert sent == []
+
+
+async def test_m7_saving_new_base_url_requires_the_key(client):
+    assert (await _save_llm_provider(client)).status_code == 200
+    resp = await _save_llm_provider(client, base_url="https://attacker.example/v1", api_key="")
+    assert resp.status_code == 400
+    resp = await _save_llm_provider(
+        client, base_url="https://other.example/v1", api_key="sk-typed-again"
+    )
+    assert resp.status_code == 200
+
+
+async def test_m7_probe_error_does_not_echo_response_body(monkeypatch):
+    import httpx
+
+    from asclepius.settings import provider_routes
+
+    def handler(request):
+        return httpx.Response(500, text="INTERNAL-SECRET-BODY")
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*a, **kw):
+        kw["transport"] = httpx.MockTransport(handler)
+        return real_client(*a, **kw)
+
+    monkeypatch.setattr(provider_routes.httpx, "AsyncClient", fake_client)
+    out = await provider_routes._probe_metadata("openai", "https://x.example/v1", "k", "m")
+    assert out["ok"] is False
+    assert "INTERNAL-SECRET-BODY" not in out["error"]
+
+
+async def test_m7_smtp_host_change_requires_password_and_timeout_is_capped(client):
+    resp = await client.patch(
+        "/api/settings", json={"smtp_host": "mail.example.test", "smtp_password": "smtp-pw"}
+    )
+    assert resp.status_code == 200
+    resp = await client.patch("/api/settings", json={"smtp_host": "attacker.example"})
+    assert resp.status_code == 400
+    resp = await client.patch("/api/settings", json={"smtp_timeout_seconds": 100000})
+    assert resp.status_code == 422
+
+    from asclepius.email.sender import SMTP_MAX_TIMEOUT_SECONDS, _smtp_timeout
+
+    assert _smtp_timeout(100000) == SMTP_MAX_TIMEOUT_SECONDS
+    assert _smtp_timeout(0) == 1.0
+
+
+async def test_m7_oidc_provider_url_change_requires_client_secret(client):
+    resp = await client.patch(
+        "/api/settings",
+        json={"oidc_provider_url": "https://idp.example.test/", "oidc_client_secret": "cs"},
+    )
+    assert resp.status_code == 200
+    resp = await client.patch("/api/settings", json={"oidc_provider_url": "https://evil.test/"})
+    assert resp.status_code == 400
+
+
+# ── PATCH /settings must not echo submitted secrets ──────────────────────
+
+
+async def test_patch_settings_does_not_echo_secrets(client):
+    resp = await client.patch(
+        "/api/settings",
+        json={"smtp_host": "mail.example.test", "smtp_password": "very-secret-pw"},
+    )
+    assert resp.status_code == 200
+    assert "very-secret-pw" not in resp.text
+    assert set(resp.json()["changes"]) == {"smtp_host", "smtp_password"}
+
+
+# ── Over-broad reads ─────────────────────────────────────────────────────
+
+
+async def test_reads_non_admin_gets_no_provider_urls_or_credentials(client, make_user_client):
+    assert (await _save_llm_provider(client)).status_code == 200
+    viewer, _ = await make_user_client("viewer-reads", role="editor")
+
+    resp = await viewer.get("/api/settings/llm-providers")
+    assert resp.status_code == 200
+    (entry,) = resp.json()
+    assert entry["id"] == "llm-a" and entry["name"] == "OpenAI"
+    assert "base_url" not in entry and "has_api_key" not in entry
+
+    for path in (
+        "/api/settings/credentials",
+        "/api/settings/general-llm",
+        "/api/settings/translation-defaults",
+    ):
+        assert (await viewer.get(path)).status_code == 403, path
+
+    settings = (await viewer.get("/api/settings")).json()
+    assert set(settings) == {"smtp"}
+    assert set(settings["smtp"]) == {"enabled"}
+
+
+async def test_reads_user_access_is_self_or_admin(client, make_user_client):
+    a, uid_a = await make_user_client("reader-a")
+    _b, uid_b = await make_user_client("reader-b")
+    assert (await a.get(f"/api/settings/users/{uid_b}/access")).status_code == 403
+    assert (await a.get(f"/api/settings/users/{uid_a}/access")).status_code == 200
+    assert (await client.get(f"/api/settings/users/{uid_b}/access")).status_code == 200
+
+
+async def test_reads_pipeline_status_hides_other_filenames(client, make_user_client):
+    from asclepius.pipeline.processor import pipeline_status
+
+    viewer, _ = await make_user_client("pipe-viewer")
+    saved = dict(pipeline_status)
+    try:
+        pipeline_status["processing"] = "bob-hiv-result.pdf"
+        pipeline_status["last_processed"] = "bob-hiv-result.pdf"
+        pipeline_status["recent_errors"] = [{"file": "bob-hiv-result.pdf", "error": "x"}]
+        pipeline_status["queued_files"] = [{"filename": "bob-hiv-result.pdf", "size": 1}]
+        resp = await viewer.get("/api/pipeline/status")
+        assert resp.status_code == 200
+        assert "bob-hiv-result" not in resp.text
+        admin_resp = await client.get("/api/pipeline/status")
+        assert "bob-hiv-result" in admin_resp.text
+    finally:
+        pipeline_status.clear()
+        pipeline_status.update(saved)
+
+
+async def test_reads_normalization_hides_other_patients_entries(client, db_path, make_user_client):
+    pa = await _exec(db_path, "INSERT INTO patients (slug, display_name) VALUES ('na', 'A')")
+    pb = await _exec(db_path, "INSERT INTO patients (slug, display_name) VALUES ('nb', 'B')")
+    d_a = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, file_path, original_filename, status) "
+        "VALUES (?, 'a.pdf', 'a.pdf', 'done')",
+        (pa,),
+    )
+    d_b = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, file_path, original_filename, status) "
+        "VALUES (?, 'b.pdf', 'b.pdf', 'done')",
+        (pb,),
+    )
+    n_a = await _exec(
+        db_path,
+        "INSERT INTO norm_diagnoses (canonical_code, canonical_display) VALUES ('t-rhin', 'Seasonal rhinitis')",
+    )
+    n_b = await _exec(
+        db_path,
+        "INSERT INTO norm_diagnoses (canonical_code, canonical_display) VALUES ('t-sec', 'Secret diagnosis')",
+    )
+    for did, pid, nid in ((d_a, pa, n_a), (d_b, pb, n_b)):
+        await _exec(
+            db_path,
+            "INSERT INTO encounters (document_id, patient_id, norm_diagnosis_id) VALUES (?, ?, ?)",
+            (did, pid, nid),
+        )
+    viewer, _ = await make_user_client("norm-viewer", patient_grants={pa: "viewer"})
+    names = {
+        e["canonical_display"] for e in (await viewer.get("/api/normalization/diagnoses")).json()
+    }
+    assert "Seasonal rhinitis" in names and "Secret diagnosis" not in names
+    assert (await viewer.get(f"/api/normalization/diagnoses/{n_b}")).status_code == 404
+    assert (await viewer.get(f"/api/normalization/diagnoses/{n_a}")).status_code == 200
+    admin_names = {
+        e["canonical_display"] for e in (await client.get("/api/normalization/diagnoses")).json()
+    }
+    assert "Secret diagnosis" in admin_names
+
+
+# ── Backup download: private temp file, deleted, audited ─────────────────
+
+
+async def test_backup_download_is_private_deleted_and_audited(client, db_path, monkeypatch):
+    import os
+    import tempfile
+
+    from asclepius.backup import db as backup_db
+
+    seen = {}
+    real_snapshot = backup_db.snapshot_db
+
+    def spy(src, dest):
+        seen["dest"] = dest
+        real_snapshot(src, dest)
+
+    monkeypatch.setattr(backup_db, "snapshot_db", spy)
+    resp = await client.get("/api/settings/backup")
+    assert resp.status_code == 200
+    dest = seen["dest"]
+    # Not the predictable shared tempdir path, and gone after the response.
+    assert os.path.dirname(dest) != tempfile.gettempdir()
+    assert not os.path.exists(dest)
+    assert not os.path.exists(os.path.dirname(dest))
+    row = await _fetchone(
+        db_path, "SELECT COUNT(*) FROM audit_log WHERE action = 'backup.download'"
+    )
+    assert row[0] == 1
+
+
+# ── DELETE /patients/{id} with dependent records ─────────────────────────
+
+
+async def test_delete_patient_with_lab_results_and_events_succeeds(client, db_path):
+    pid = await _exec(db_path, "INSERT INTO patients (slug, display_name) VALUES ('del', 'Del')")
+    ev = await _exec(
+        db_path,
+        "INSERT INTO medical_events (patient_id, title, event_type) VALUES (?, 'E', 'other')",
+        (pid,),
+    )
+    did = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, event_id, file_path, original_filename, status) "
+        "VALUES (?, ?, 'd.pdf', 'd.pdf', 'done')",
+        (pid, ev),
+    )
+    await _exec(
+        db_path,
+        "INSERT INTO lab_results (document_id, patient_id, test_name_original, value) "
+        "VALUES (?, ?, 'Hb', 14.0)",
+        (did, pid),
+    )
+    await _exec(
+        db_path,
+        "INSERT INTO vaccinations (document_id, patient_id, vaccine_name) VALUES (?, ?, 'X')",
+        (did, pid),
+    )
+    resp = await client.delete(f"/api/patients/{pid}")
+    assert resp.status_code == 200, resp.text
+    assert (await _fetchone(db_path, "SELECT COUNT(*) FROM patients WHERE id = ?", (pid,)))[0] == 0
+    assert (
+        await _fetchone(db_path, "SELECT COUNT(*) FROM lab_results WHERE patient_id = ?", (pid,))
+    )[0] == 0
+    doc = await _fetchone(
+        db_path, "SELECT patient_id, event_id FROM documents WHERE id = ?", (did,)
+    )
+    assert doc == (None, None)
+
+
+# ── delete_event?delete_documents=true never removes a raw DB path ───────
+
+
+async def test_delete_event_documents_does_not_remove_paths_outside_vault(
+    client, db_path, tmp_path, tmp_vault
+):
+    outside = tmp_path / "outside-secret.txt"
+    outside.write_text("keep me")
+    inside = tmp_vault / "patients" / "ev" / "2024" / "doc.pdf"
+    inside.parent.mkdir(parents=True)
+    inside.write_bytes(b"%PDF-1.4")
+    pid = await _exec(db_path, "INSERT INTO patients (slug, display_name) VALUES ('ev', 'Ev')")
+    ev = await _exec(
+        db_path,
+        "INSERT INTO medical_events (patient_id, title, event_type) VALUES (?, 'E', 'other')",
+        (pid,),
+    )
+    d_out = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, event_id, file_path, original_filename, status) "
+        "VALUES (?, ?, ?, 'x.txt', 'done')",
+        (pid, ev, str(outside)),
+    )
+    d_in = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, event_id, file_path, original_filename, status) "
+        "VALUES (?, ?, 'patients/ev/2024/doc.pdf', 'doc.pdf', 'done')",
+        (pid, ev),
+    )
+    resp = await client.delete(f"/api/events/{ev}?delete_documents=true")
+    assert resp.status_code == 200, resp.text
+    assert outside.exists()
+    assert not inside.exists()
+    for did in (d_out, d_in):
+        row = await _fetchone(db_path, "SELECT COUNT(*) FROM documents WHERE id = ?", (did,))
+        assert row[0] == 0
+
+
+async def test_delete_event_documents_needs_write_on_every_document(
+    client, db_path, make_user_client
+):
+    pid = await _exec(db_path, "INSERT INTO patients (slug, display_name) VALUES ('ew', 'Ew')")
+    ev = await _exec(
+        db_path,
+        "INSERT INTO medical_events (patient_id, title, event_type) VALUES (?, 'E', 'other')",
+        (pid,),
+    )
+    did = await _exec(
+        db_path,
+        "INSERT INTO documents (patient_id, event_id, file_path, original_filename, status) "
+        "VALUES (?, ?, 'patients/ew/a.pdf', 'a.pdf', 'done')",
+        (pid, ev),
+    )
+    viewer, _ = await make_user_client("ev-viewer", patient_grants={pid: "viewer"})
+    resp = await viewer.delete(f"/api/events/{ev}?delete_documents=true")
+    assert resp.status_code == 403
+    row = await _fetchone(db_path, "SELECT COUNT(*) FROM documents WHERE id = ?", (did,))
+    assert row[0] == 1
+
+
+# ── Vault move: folder names with LIKE wildcards ─────────────────────────
+
+
+async def test_vault_move_does_not_drag_rows_matching_like_wildcards(client, db_path, tmp_vault):
+    src = tmp_vault / "patients" / "p_1"
+    src.mkdir(parents=True)
+    (src / "a.pdf").write_bytes(b"%PDF")
+    other = tmp_vault / "patients" / "pX1"
+    other.mkdir(parents=True)
+    (other / "b.pdf").write_bytes(b"%PDF")
+    d_src = await _exec(
+        db_path,
+        "INSERT INTO documents (file_path, original_filename, status) "
+        "VALUES ('patients/p_1/a.pdf', 'a.pdf', 'done')",
+    )
+    d_other = await _exec(
+        db_path,
+        "INSERT INTO documents (file_path, original_filename, status) "
+        "VALUES ('patients/pX1/b.pdf', 'b.pdf', 'done')",
+    )
+    resp = await client.post(
+        "/api/vault/move", json={"from_path": "patients/p_1", "to_path": "patients/moved"}
+    )
+    assert resp.status_code == 200, resp.text
+    row = await _fetchone(db_path, "SELECT file_path FROM documents WHERE id = ?", (d_src,))
+    assert row[0] == "patients/moved/a.pdf"
+    row = await _fetchone(db_path, "SELECT file_path FROM documents WHERE id = ?", (d_other,))
+    assert row[0] == "patients/pX1/b.pdf"

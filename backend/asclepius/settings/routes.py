@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import aiosqlite
 from asclepius.audit.service import audit_log, get_client_ip
@@ -136,6 +136,9 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
             "email_otp_subject": config.share.email_otp_subject,
             "email_otp_body": config.share.email_otp_body,
             "share_lockout_after_failed": config.share.share_lockout_after_failed,
+            "share_lockout_minutes": config.share.share_lockout_minutes,
+            "share_revoke_after_failed": config.share.share_revoke_after_failed,
+            "region_max_area_fraction": config.share.region_max_area_fraction,
             "email_otp_daily_cap": config.share.email_otp_daily_cap,
             "email_otp_resend_cooldown_seconds": (config.share.email_otp_resend_cooldown_seconds),
             "max_translation_chars": config.share.max_translation_chars,
@@ -217,6 +220,9 @@ class SettingsUpdate(BaseModel):
     share_email_otp_subject: str | None = None
     share_email_otp_body: str | None = None
     share_lockout_after_failed: int | None = None
+    share_lockout_minutes: int | None = Field(default=None, ge=1, le=1440)
+    share_revoke_after_failed: int | None = Field(default=None, ge=1, le=100)
+    share_region_max_area_fraction: float | None = Field(default=None, gt=0.0, le=1.0)
     share_email_otp_daily_cap: int | None = None
     share_email_otp_resend_cooldown_seconds: int | None = None
     # Share — region-translation hardening
@@ -341,6 +347,21 @@ _SETTINGS_MAP = {
         "share",
         "share_lockout_after_failed",
         "share.share_lockout_after_failed",
+    ),
+    "share_lockout_minutes": (
+        "share",
+        "share_lockout_minutes",
+        "share.share_lockout_minutes",
+    ),
+    "share_revoke_after_failed": (
+        "share",
+        "share_revoke_after_failed",
+        "share.share_revoke_after_failed",
+    ),
+    "share_region_max_area_fraction": (
+        "share",
+        "region_max_area_fraction",
+        "share.region_max_area_fraction",
     ),
     "share_email_otp_daily_cap": (
         "share",

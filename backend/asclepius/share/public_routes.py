@@ -61,6 +61,16 @@ class VerifyOtpRequest(BaseModel):
     code: str = Field(min_length=4, max_length=12)
 
 
+def _otp_locked(retry_after: int) -> HTTPException:
+    """429 for a share whose OTP flow is on a timed lock. 429, not 401/403:
+    the public proxy's fail2ban jail counts those toward an IP ban."""
+    return HTTPException(
+        status_code=429,
+        detail="Too many failed attempts. Try again later.",
+        headers={"Retry-After": str(max(1, retry_after))},
+    )
+
+
 @router.get("/{token}/info")
 async def share_info(
     token: str,
@@ -112,6 +122,10 @@ async def request_otp(
     if not share or not share_service.is_share_active(share):
         # Constant-shape response — leaks nothing about token validity.
         return Response(status_code=204)
+
+    lock_remaining = share_service.otp_lock_remaining_seconds(share)
+    if lock_remaining > 0:
+        raise _otp_locked(lock_remaining)
 
     token_hash = share["token_hash"]
     if not otp_request_allowed(token_hash, ip):
@@ -249,6 +263,12 @@ async def verify_otp(
         # on a revoked or expired link keeps retrying.
         raise HTTPException(status_code=410, detail="Invalid or expired share")
 
+    # Timed lock after repeated failures: refuse without touching the code
+    # or the counter, so waiting it out is the only way forward.
+    lock_remaining = share_service.otp_lock_remaining_seconds(share)
+    if lock_remaining > 0:
+        raise _otp_locked(lock_remaining)
+
     ok = await share_service.verify_otp(
         db,
         share_id=share["id"],
@@ -263,15 +283,18 @@ async def verify_otp(
             client_ip=ip,
             user_agent=user_agent,
         )
-        # Share-level lockout: after N consecutive failed verifies on
-        # the same share, revoke it. Applies to BOTH manual and email
-        # delivery so a brute-force attempt over the wire kills the
-        # share regardless of how the code was conveyed. The audit
-        # ``reason`` distinguishes the two so the admin can tell at a
-        # glance whether the failure was over the phone or over HTTP.
+        # Share-level lockout, BOTH manual and email delivery. Every
+        # ``share_lockout_after_failed`` consecutive failures lock the
+        # share for ``share_lockout_minutes``; at
+        # ``share_revoke_after_failed`` it is revoked for good. A timed
+        # lock instead of an instant revoke means a link-holder cannot
+        # brick a share with three wrong guesses, while the ceiling still
+        # bounds brute force. The audit ``reason`` names the delivery so
+        # the admin can tell a phone typo from an attack over HTTP.
         failures = await share_service.bump_consecutive_failures(db, share["id"])
-        if failures >= cfg.share.share_lockout_after_failed:
-            delivery = share.get("otp_delivery") or "manual"
+        delivery = share.get("otp_delivery") or "manual"
+        lock_every = max(1, cfg.share.share_lockout_after_failed)
+        if failures >= cfg.share.share_revoke_after_failed:
             await share_service.revoke_share(db, share["id"])
             await share_service.write_audit(
                 db,
@@ -282,6 +305,22 @@ async def verify_otp(
                 detail={
                     "reason": f"otp_brute_force_{delivery}",
                     "failures": failures,
+                },
+            )
+        elif failures % lock_every == 0:
+            until = await share_service.lock_share_otp(
+                db, share["id"], cfg.share.share_lockout_minutes
+            )
+            await share_service.write_audit(
+                db,
+                share_id=share["id"],
+                action="share.otp_locked",
+                client_ip=ip,
+                user_agent=user_agent,
+                detail={
+                    "reason": f"otp_failures_{delivery}",
+                    "failures": failures,
+                    "locked_until": until,
                 },
             )
         # 422, not 401: a typo or a superseded code is a form error, and
@@ -354,7 +393,7 @@ async def verify_otp(
         db,
         share_id=share["id"],
         action="otp_verify_ok",
-        session_id=sid,
+        session_id=share_service.session_row_id(sid),
         client_ip=ip,
         user_agent=user_agent,
     )
@@ -434,7 +473,7 @@ async def claim_session(
         db,
         share_id=entry["share_id"],
         action="queue_claim_ok",
-        session_id=sid,
+        session_id=share_service.session_row_id(sid),
         client_ip=ip,
         user_agent=user_agent,
     )
@@ -503,10 +542,10 @@ async def heartbeat(
     ):
         return {"active": False}
     try:
-        await share_service.touch_session(db, sid)
+        await share_service.touch_session(db, session["id"])
     except Exception:
         logger.debug("heartbeat touch failed", exc_info=True)
-    return {"active": True, "session_tag": session_tag(sid)}
+    return {"active": True, "session_tag": session_tag(session["id"])}
 
 
 @router.post("/logout")
@@ -527,13 +566,13 @@ async def logout(
     if sid:
         try:
             session = await share_service.get_session(db, sid)
-            await share_service.revoke_session(db, sid)
+            await share_service.revoke_session(db, share_service.session_row_id(sid))
             if session:
                 await share_service.write_audit(
                     db,
                     share_id=session["share_id"],
                     action="logout",
-                    session_id=sid,
+                    session_id=session["id"],
                     client_ip=get_client_ip(request),
                     user_agent=request.headers.get("user-agent"),
                 )

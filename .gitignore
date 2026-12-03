@@ -17,6 +17,7 @@ env/
 # Node
 node_modules/
 frontend/dist/
+frontend/dist-share/
 
 # IDE
 .vscode/

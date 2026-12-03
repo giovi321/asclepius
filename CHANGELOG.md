@@ -7,7 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Doctor share surface hardening:
+  - The share container serves a share-only frontend build (no admin pages,
+    routes or API calls) and never serves `/openapi.json`, `/docs` or
+    `/redoc`. Core serves them only outside production.
+  - Removed `POST /api/share/documents/{id}/translate`, a deprecated
+    endpoint on the public surface that wrote core data.
+  - Lab, medication and vaccination rows reach the doctor through a column
+    allow-list instead of `SELECT *` (no internal ids, no vaccination lot
+    number, no future columns).
+  - Region translations are scoped to the share that asked for them, no
+    longer return the region's OCR text, and are capped at
+    `share.region_max_area_fraction` of the page (default 0.5, 422 above).
+    "Translate current page" is hidden while the cap is below 1.0.
+  - The URL token kept for copy-link and the manual OTP kept for read-back
+    are encrypted at rest, OTP hashes are keyed, and share session rows store
+    a hash of the cookie. Upgrading revokes live doctor sessions and pending
+    codes once; doctors request a new code.
+  - The `asclepius-share` compose service runs as `PUID:PGID` with
+    `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem, a
+    read-only vault (except `region_translations/`) and a read-only
+    `settings.yaml`. Before upgrading: `chown -R 1000:1000` the data and vault
+    dirs and `mkdir -p <vault>/region_translations`.
+
 ### Changed
+
+- The share-level OTP lockout is a timed lock: every
+  `share.share_lockout_after_failed` (3) consecutive failures lock
+  `request-otp` / `verify-otp` for `share.share_lockout_minutes` (15, 429 +
+  `Retry-After`); the share is revoked at `share.share_revoke_after_failed`
+  (10). Previously the third failure revoked the share.
 
 - `POST /api/share/heartbeat` now answers 200 with `{"active": bool}`
   instead of an empty 204, so the doctor share page learns that its session

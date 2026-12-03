@@ -92,6 +92,10 @@ for _uv_name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
     _uv_logger.propagate = True
 
 STATIC_DIR = Path(__file__).parent.parent / "static"
+# Share-only frontend build (``frontend/vite.share.config.ts``). The share
+# container serves this instead of the full admin bundle so the public
+# surface never ships the admin app's routes, pages or API map.
+SHARE_STATIC_DIR = Path(__file__).parent.parent / "static-share"
 
 
 def _get_mode() -> str:
@@ -195,16 +199,30 @@ async def lifespan(app: FastAPI):
         app.state.backup_task.cancel()
 
 
+def _api_docs_enabled(mode: str, environment: str) -> bool:
+    """Whether to serve ``/openapi.json``, ``/docs`` and ``/redoc``.
+
+    Never on the share container: it is the internet-facing surface and
+    the schema is a free map of it. On core only outside production.
+    """
+    return mode == "core" and environment.lower() != "production"
+
+
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
+    config = get_config()
+    mode = _get_mode()
+    docs_enabled = _api_docs_enabled(mode, config.server.environment)
+
     app = FastAPI(
         title="Asclepius",
         description="Self-hosted medical records manager",
         version="1.6.1",
         lifespan=lifespan,
+        openapi_url="/openapi.json" if docs_enabled else None,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
     )
-
-    config = get_config()
 
     # Middleware order matters — ASGI executes them in reverse-registration
     # order, so the *last* added middleware runs first on the way in. We
@@ -225,8 +243,6 @@ def create_app() -> FastAPI:
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Content-Type", "X-Requested-With"],
         )
-
-    mode = _get_mode()
 
     # Health check
     @app.get("/health")
@@ -313,16 +329,19 @@ def create_app() -> FastAPI:
 
         app.include_router(share_admin_router, prefix="/api/shares", tags=["shares"])
 
-    # Serve frontend static files (production build)
-    if STATIC_DIR.exists():
-        app.mount("/assets", HashedAssets(directory=str(STATIC_DIR / "assets")), name="assets")
+    # Serve frontend static files (production build). Share mode serves
+    # the share-only build and never falls back to the full admin bundle:
+    # with no share build the public surface simply has no SPA.
+    static_dir = SHARE_STATIC_DIR if mode == "share" else STATIC_DIR
+    if static_dir.exists():
+        app.mount("/assets", HashedAssets(directory=str(static_dir / "assets")), name="assets")
 
         @app.get("/{path:path}")
         async def serve_spa(path: str):
             """Serve frontend SPA — return index.html for all non-API routes.
 
             Guards against path traversal: any request that resolves outside
-            ``STATIC_DIR`` (``..`` segments, symlinks pointing out, etc.)
+            the static root (``..`` segments, symlinks pointing out, etc.)
             falls back to ``index.html`` instead of leaking host files.
 
             In ``share`` mode, the SPA shell is only returned for the share
@@ -331,8 +350,8 @@ def create_app() -> FastAPI:
             handler, returns 404 so the public surface never reveals the
             admin app's existence.
             """
-            file_path = STATIC_DIR / path
-            if is_within(STATIC_DIR, file_path) and file_path.is_file():
+            file_path = static_dir / path
+            if is_within(static_dir, file_path) and file_path.is_file():
                 if file_path.name == "index.html":
                     return FileResponse(str(file_path.resolve()), headers=INDEX_HTML_HEADERS)
                 return FileResponse(str(file_path.resolve()))
@@ -340,7 +359,7 @@ def create_app() -> FastAPI:
                 first_segment = path.split("/", 1)[0]
                 if first_segment not in SHARE_SPA_PATHS:
                     return JSONResponse({"detail": "Not found"}, status_code=404)
-            index = STATIC_DIR / "index.html"
+            index = static_dir / "index.html"
             if not index.exists():
                 return JSONResponse({"detail": "Frontend not built"}, status_code=404)
             return FileResponse(str(index), headers=INDEX_HTML_HEADERS)

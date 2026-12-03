@@ -595,8 +595,36 @@ def test_email_share_admin_cannot_read_otp_clear(share_app, monkeypatch):
         assert res.json()["active_otp"] is None
 
 
-def test_three_failures_revoke_email_share(share_app, monkeypatch):
-    """3 consecutive verify-otp failures on an email share revoke it."""
+def _share_row(db_path, share_id):
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return dict(
+            conn.execute("SELECT * FROM document_shares WHERE id = ?", (share_id,)).fetchone()
+        )
+    finally:
+        conn.close()
+
+
+def _expire_otp_lock(db_path, share_id):
+    import sqlite3
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            "UPDATE document_shares SET otp_locked_until = '2000-01-01T00:00:00' WHERE id = ?",
+            (share_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_three_failures_lock_email_share(share_app, monkeypatch):
+    """3 consecutive verify-otp failures on an email share put it on a timed
+    lock (429 + Retry-After on verify and request-otp), not a revoke."""
     from fastapi.testclient import TestClient
 
     app, vault, db_path = share_app
@@ -610,10 +638,7 @@ def test_three_failures_revoke_email_share(share_app, monkeypatch):
         token = res.json()["share_url"].rsplit("/", 1)[-1]
         csrf = {"X-Requested-With": "XMLHttpRequest"}
 
-        # Request an OTP so there is a row to verify against.
         client.post(f"/api/share/{token}/request-otp", headers=csrf)
-
-        # 3 wrong verifies → on the 3rd, the share is revoked.
         for _ in range(3):
             r = client.post(
                 f"/api/share/{token}/verify-otp",
@@ -622,29 +647,31 @@ def test_three_failures_revoke_email_share(share_app, monkeypatch):
             )
             assert r.status_code == 422
 
-        # Verify share is now revoked in the DB.
-        import sqlite3
+        row = _share_row(db_path, share_id)
+        assert row["revoked_at"] is None
+        assert row["otp_locked_until"] is not None
+        assert row["consecutive_otp_failures"] == 3
 
-        conn = sqlite3.connect(str(db_path))
-        try:
-            row = conn.execute(
-                "SELECT revoked_at, consecutive_otp_failures FROM document_shares WHERE id = ?",
-                (share_id,),
-            ).fetchone()
-        finally:
-            conn.close()
-        assert row[0] is not None  # revoked_at set
-        assert row[1] >= 3
+        r = client.post(
+            f"/api/share/{token}/verify-otp", json={"code": "000000"}, headers=csrf
+        )
+        assert r.status_code == 429
+        assert int(r.headers["retry-after"]) > 0
+        r = client.post(f"/api/share/{token}/request-otp", headers=csrf)
+        assert r.status_code == 429
+        # A refused verify during the lock does not count as a failure.
+        assert _share_row(db_path, share_id)["consecutive_otp_failures"] == 3
 
 
-def test_three_failures_revoke_manual_share(share_app, monkeypatch):
-    """Lockout applies to manual shares too — per product decision."""
+def test_lock_expires_and_success_resets(share_app, monkeypatch):
+    """After the lock runs out the doctor can request a code again, and a
+    correct code clears both the counter and the lock."""
     from fastapi.testclient import TestClient
 
     app, vault, db_path = share_app
     with TestClient(app) as client:
         seed = _seed_minimal(db_path, vault)
-        # No SMTP needed — manual delivery.
+        admin = {"asclepius_session": seed["admin_cookie"]}
 
         res = _create_share(client, seed, otp_delivery="manual", contact="phone")
         share_id = res.json()["share_id"]
@@ -653,24 +680,52 @@ def test_three_failures_revoke_manual_share(share_app, monkeypatch):
 
         client.post(f"/api/share/{token}/request-otp", headers=csrf)
         for _ in range(3):
+            client.post(f"/api/share/{token}/verify-otp", json={"code": "000000"}, headers=csrf)
+        # The lock burned the pending code: nothing for the admin to read.
+        r = client.get(f"/api/shares/{share_id}/active-otp", cookies=admin)
+        assert r.json()["active_otp"] is None
+        _expire_otp_lock(db_path, share_id)
+
+        r = client.post(f"/api/share/{token}/request-otp", headers=csrf)
+        assert r.status_code == 204
+        code = client.get(f"/api/shares/{share_id}/active-otp", cookies=admin).json()[
+            "active_otp"
+        ]["code"]
+        r = client.post(f"/api/share/{token}/verify-otp", json={"code": code}, headers=csrf)
+        assert r.status_code == 200, r.text
+        row = _share_row(db_path, share_id)
+        assert row["consecutive_otp_failures"] == 0
+        assert row["otp_locked_until"] is None
+        assert row["revoked_at"] is None
+
+
+def test_failure_ceiling_revokes_manual_share(share_app, monkeypatch):
+    """Lockout applies to manual shares too; at share_revoke_after_failed
+    consecutive failures (default 10) the share is revoked for good."""
+    from fastapi.testclient import TestClient
+
+    app, vault, db_path = share_app
+    with TestClient(app) as client:
+        seed = _seed_minimal(db_path, vault)
+
+        res = _create_share(client, seed, otp_delivery="manual", contact="phone")
+        share_id = res.json()["share_id"]
+        token = res.json()["share_url"].rsplit("/", 1)[-1]
+        csrf = {"X-Requested-With": "XMLHttpRequest"}
+
+        for failure in range(1, 11):
+            if failure % 3 == 1:
+                _expire_otp_lock(db_path, share_id)
+                r = client.post(f"/api/share/{token}/request-otp", headers=csrf)
+                assert r.status_code == 204, (failure, r.text)
             r = client.post(
                 f"/api/share/{token}/verify-otp",
                 json={"code": "999999"},
                 headers=csrf,
             )
-            assert r.status_code == 422
-
-        import sqlite3
-
-        conn = sqlite3.connect(str(db_path))
-        try:
-            row = conn.execute(
-                "SELECT revoked_at FROM document_shares WHERE id = ?",
-                (share_id,),
-            ).fetchone()
-        finally:
-            conn.close()
-        assert row[0] is not None
+            assert r.status_code == 422, failure
+            revoked = _share_row(db_path, share_id)["revoked_at"]
+            assert (revoked is not None) == (failure == 10), failure
 
 
 def test_resend_cooldown_blocks_rapid_repeat(share_app, monkeypatch):

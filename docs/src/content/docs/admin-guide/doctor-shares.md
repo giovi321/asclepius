@@ -16,10 +16,10 @@ Once the share exists you cannot change the delivery method — revoke and creat
 A stripped-down surface mounted at `/share/{token}`:
 
 - **Landing page** — single button to "Request access code". Clicking it issues a fresh OTP server-side; the response gives the doctor no information either way.
-- **OTP entry** — six numeric digits. Codes expire after ten minutes (`share.otp_ttl_minutes`). Five attempts then the individual code burns (`share.otp_max_attempts`). On the **third** consecutive verify failure across any sequence of codes the **whole share is revoked** and any live session is killed — see [Share-level lockout](#share-level-lockout) below.
+- **OTP entry** — six numeric digits. Codes expire after ten minutes (`share.otp_ttl_minutes`). Five attempts then the individual code burns (`share.otp_max_attempts`). Every **third** consecutive verify failure across any sequence of codes locks the share for 15 minutes, and the **tenth** revokes it — see [Share-level lockout](#share-level-lockout) below.
 - **Dashboard** — every shared document, with patient name, expiry countdown ("you will be logged out automatically in 1h 23m 45s"), and a sun/moon toggle for dark mode (defaults to the doctor's system preference).
 - **Document detail** — the watermarked PDF on the left, structured data on the right (lab results, medications, vaccinations, summaries, region translations). No edit buttons, no delete, no download. Encounters are deliberately hidden — those often contain free-text physician notes that don't belong on an outside surface.
-- **Translate** — two options: "Translate current page" or "Translate selected region". On desktop these live in a popover; on a phone they open in a bottom sheet. For a region, drag a rectangle on the PDF (on a touch screen you draw it with a finger and can nudge the corner handles to refine it, then confirm from the bar at the bottom of the viewer). Whole-document translation is not exposed. The button stays disabled while a translation is in flight, and the new translation appears automatically in the "Region translations" panel — no manual refresh.
+- **Translate** — "Translate selected region", plus "Translate current page" only when `share.region_max_area_fraction` is `1.0` (the default `0.5` caps a region at half the page, so the full-page option is hidden). On desktop these live in a popover; on a phone they open in a bottom sheet. For a region, drag a rectangle on the PDF (on a touch screen you draw it with a finger and can nudge the corner handles to refine it, then confirm from the bar at the bottom of the viewer). Whole-document translation is not exposed. The button stays disabled while a translation is in flight, and the new translation appears automatically in the "Region translations" panel — no manual refresh. The panel lists only the translations made through this share (not the admin's, not another share's), and shows the translation only: the OCR text of the region is not sent to the doctor, since it is the document's own wording without the watermark.
 
 ## What you control
 
@@ -67,7 +67,8 @@ Every interaction the doctor (or anyone with the URL) makes is recorded:
 - `otp_email_failed` — SMTP rejected the send (`detail.cause` carries the exception class name; the raw SMTP response is never logged)
 - `otp_email_rate_limited` — request rejected because the daily email cap or the resend cooldown fired
 - `otp_verify_ok` / `otp_verify_fail`
-- `share.locked` — share auto-revoked after the consecutive-failure threshold; `detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email` so you can tell at a glance whether the failures came over the phone or over HTTP
+- `share.otp_locked` — OTP flow locked for `share.share_lockout_minutes` after `share.share_lockout_after_failed` consecutive failures; `detail` carries `reason`, `failures` and `locked_until`
+- `share.locked` — share auto-revoked after `share.share_revoke_after_failed` consecutive failures; `detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email` so you can tell at a glance whether the failures came over the phone or over HTTP
 - `translate_region_done` — written by the worker when a region translation finishes. `detail` carries `{kind: "region", region_id, ocr_sha256, ocr_len, translated_len, llm_model, target_language, truncated}` and a `rejected` field (`"ratio"`) when the translation tripped the expansion-ratio guard. Lets the admin verify what the doctor sent to the LLM without reading every translation by hand. Toggle with `share.translation_audit_enabled` (default `true`).
 - `view_doc` — opened a document
 - `view_file` — fetched the PDF bytes
@@ -84,15 +85,14 @@ The Revoke button in the share row marks the share inactive and immediately inva
 
 ### Share-level lockout
 
-A wrong-code count is kept per **share** in addition to the per-code attempt counter (`share.otp_max_attempts`, default 5). After the third consecutive failed `verify-otp` against the same share — regardless of how many OTP codes were issued in between — Asclepius:
+A wrong-code count is kept per **share** in addition to the per-code attempt counter (`share.otp_max_attempts`, default 5). It counts consecutive failed `verify-otp` calls against the same share, regardless of how many OTP codes were issued in between.
 
-1. Sets `revoked_at` on the share row.
-2. Revokes every active session on that share (the cookie is rejected on the doctor's next request, queued waiters get bounced to the landing page).
-3. Writes a `share.locked` row to the audit trail with `detail.reason = otp_brute_force_manual` or `otp_brute_force_email`.
+- Every `share.share_lockout_after_failed` failures (default `3`) the share is **locked** for `share.share_lockout_minutes` (default `15`). While locked, `request-otp` and `verify-otp` answer `429` with `Retry-After`, a refused verify does not count as another failure, and the pending code is burned. The audit trail gets a `share.otp_locked` row with `detail.reason = otp_failures_manual` or `otp_failures_email` and `detail.locked_until`.
+- At `share.share_revoke_after_failed` failures (default `10`) the share is **revoked**: `revoked_at` is set, every active session on it is rejected on the doctor's next request, and a `share.locked` row is written with `detail.reason = otp_brute_force_manual` or `otp_brute_force_email`.
 
-A correct verify resets the counter to zero, so a doctor who mistypes once and then enters the right code on the second try suffers no consequences. The threshold is `share.share_lockout_after_failed` (default `3`) — raise it if your call-and-read-back workflow regularly produces fat-finger errors, lower it for higher-sensitivity shares.
+A correct verify resets the counter and clears the lock, so a doctor who mistypes once and then enters the right code suffers no consequences. A timed lock rather than an instant revoke means someone holding the link cannot kill the share with three wrong guesses; the revoke ceiling still caps brute force at 10 guesses out of 10⁶ codes.
 
-The lockout applies to **both** manual and email delivery: even a manual share gets killed after three failures, because the verify-otp endpoint cannot tell whether the failures come from a confused doctor on the phone or an attacker brute-forcing the code over the wire.
+The lockout applies to **both** manual and email delivery, because the verify-otp endpoint cannot tell whether the failures come from a confused doctor on the phone or an attacker guessing the code over the wire.
 
 ### Email delivery rate limits
 
@@ -186,7 +186,10 @@ This is why the Translation defaults are useful: they let you pin a specific OCR
 - The recipient address for email shares is the value stored on the share row at creation time; the public `request-otp` endpoint cannot substitute a different address, so an attacker with the share URL cannot redirect the OTP to their own mailbox.
 - SMTP transport rejects plaintext sends except to `localhost` / `127.0.0.1`. STARTTLS (port 587) or implicit TLS (port 465) are the only production options.
 - The email template's Subject and From headers have CR/LF stripped before assignment, blocking header-injection via personalised templates. SMTP server responses are never logged or surfaced to the doctor — only the underlying exception's class name lands in the audit `detail` (so attacker-controlled bytes echoed back by the SMTP server cannot pollute the log buffer).
-- Share-level lockout after three consecutive verify failures (see [above](#share-level-lockout)) caps brute-force at 3 guesses out of 10⁶ possible OTPs (≈ 3 × 10⁻⁶ guess probability per share), regardless of delivery method.
+- Share-level lockout (see [above](#share-level-lockout)): a 15-minute lock every three consecutive verify failures and a revoke at ten caps brute force at 10 guesses out of 10⁶ possible OTPs (10⁻⁵ per share), regardless of delivery method.
+- Region translations are capped at `share.region_max_area_fraction` of the page (default half), are scoped to the share that asked for them, and reach the doctor as translation only, never as the region's OCR text.
+- Lab, medication and vaccination rows reach the doctor through a column allow-list: internal ids and the vaccination lot number stay server-side.
+- Share secrets at rest: the URL token kept for the admin's copy-link action and the manual OTP kept for read-back are encrypted with a key derived from `ASCLEPIUS_SECRET_KEY`; OTP hashes are keyed (HMAC), and share session rows store the SHA-256 of the cookie, not the cookie. A copy of the database file alone yields no working link, code or session.
 - The doctor's only LLM-reachable input is the OCR'd content of the rectangle they framed — they cannot send free text. Even so, prompt injection via document content is bounded by three runtime guards (see [Region translation hardening](#region-translation-hardening)): an absolute length cap, an expansion-ratio rejection, and a per-completion audit row carrying the OCR-input SHA-256 + length stats for admin spot-checking. The LLM client has no tool-use anywhere in this codebase, so even a successful injection can only produce stored text — no exfiltration, no other-patient access, no XSS (React text-node rendering).
 
 ## Email template
@@ -240,7 +243,8 @@ In share mode the FastAPI app starts with everything stripped except the doctor 
 | `/api/auth`, `/api/patients`, `/api/documents`, `/api/pipeline`, `/api/settings`, `/api/vault`, `/api/setup`, `/api/shares` (admin), every other admin router | **Not mounted — returns 404** |
 | Inbox watcher, backup scheduler | **Not started** — only the core container watches the shared inbox |
 | In-process pipeline worker | **Started** — drains the doctor's translate jobs locally (queue is per-process, not the SQLite `pipeline_queue` table) |
-| SPA fallback | Only serves `index.html` for `/`, `/share`, and `/share/...`. `/admin`, `/login`, `/patients`, etc. return 404 |
+| SPA fallback | Serves the **share-only** frontend build (`/app/static-share`, no admin pages or admin API calls in it), and only for `/`, `/share`, and `/share/...`. `/admin`, `/login`, `/patients`, etc. return 404 |
+| `/openapi.json`, `/docs`, `/redoc` | **Not served** (core serves them only outside production) |
 | `/health` | Mounted; reports `{"status": "ok", "mode": "share"}` so you can verify the deployment |
 
 Token minting and revocation stay on the core admin app — the share container has no `/api/shares` endpoint, so even leaking its environment cannot let anyone create a new token.
@@ -265,10 +269,11 @@ Both containers read and write the same SQLite database and the same vault direc
 1. **Bind the right ports.** Leave `asclepius-core` on `127.0.0.1:8070` (or a private subnet). Bind `asclepius-share` only behind your TLS reverse proxy. Override the host ports with `ASCLEPIUS_PORT` and `ASCLEPIUS_SHARE_PORT` if needed.
 2. **Share `ASCLEPIUS_SECRET_KEY` between the two services** (the bundled compose file already does this via the `SECRET_KEY` env var). They must agree on the key for cookie signing and token hashing.
 3. **Pin the share-link host with `ASCLEPIUS_SHARE_PUBLIC_URL`.** The admin reaches the app on the LAN host (e.g. `https://asclepius.lan.example.com`), so the link the **Share with doctor** dialog generates inherits that hostname by default — and the doctor cannot reach it. Set `ASCLEPIUS_SHARE_PUBLIC_URL=https://med.example.com` on `asclepius-core` and every generated link is rewritten to point at the public origin. Leave empty for single-address deployments where admin and doctor share the same hostname.
-4. **Keep the LLM / OCR keys on the share container too** if you want region translation to work — those calls run in-process. Strip the keys (and the share container will return 503 from translate endpoints) only if you do not need that feature.
-5. **Use HTTPS.** Keep `ASCLEPIUS_COOKIE_SECURE=1` (the production default) so the share session cookie carries the `Secure` attribute. Make sure your reverse proxy sends `X-Forwarded-Proto: https`; the bundled image launches uvicorn with `--proxy-headers` so that header is honored, and `FORWARDED_ALLOW_IPS=*` is the default trust list (override it to your proxy's IP if the container is reachable from anywhere else).
-6. **Verify after deploy.** `curl -i https://share.example.com/api/auth/login` must return `404`. `curl -i https://share.example.com/api/share/zzz/request-otp -X POST` must return `204`. `curl -i https://share.example.com/health` must show `"mode":"share"`.
-7. **Maintenance windows.** Each container drains its own queue, so doctor translates keep working even when `asclepius-core` is down — only admin-side uploads and reprocess jobs pause.
+4. **Keep the LLM / OCR keys on the share container too** if you want region translation to work — those calls run in-process. Provider credentials saved in `settings.yaml` are read from there; the `ANTHROPIC_API_KEY` / `GOOGLE_VISION_KEY` env vars are only a legacy fallback. Set `SHARE_ANTHROPIC_API_KEY` / `SHARE_GOOGLE_VISION_KEY` (an empty value counts) to give the share container different env keys than core, or none.
+5. **Prepare the host directories.** The share container runs directly as `PUID:PGID` (default `1000:1000`) with every capability dropped, `no-new-privileges` and a read-only root filesystem, so it cannot fix ownership itself. Before the first start: `chown -R 1000:1000 <data> <vault>`, `mkdir -p <vault>/region_translations` (the one writable path under the otherwise read-only vault mount, for the doctor's region thumbnails) and make sure `<data>/settings.yaml` exists as a file (`touch` it on a fresh install), or Docker creates a directory in its place. `settings.yaml` is mounted read-only into the share container as a single file: edit it through the admin UI, which rewrites it in place; an editor that saves by replacing the file leaves the share container on the old copy until it restarts.
+6. **Use HTTPS.** Keep `ASCLEPIUS_COOKIE_SECURE=1` (the production default) so the share session cookie carries the `Secure` attribute. Make sure your reverse proxy sends `X-Forwarded-Proto: https`; the bundled image launches uvicorn with `--proxy-headers` so that header is honored, and `FORWARDED_ALLOW_IPS=*` is the default trust list (override it to your proxy's IP if the container is reachable from anywhere else).
+7. **Verify after deploy.** `curl -i https://share.example.com/api/auth/login` must return `404`, and so must `curl -i https://share.example.com/openapi.json`. `curl -i https://share.example.com/api/share/zzz/request-otp -X POST` must return `204`. `curl -i https://share.example.com/health` must show `"mode":"share"`.
+8. **Maintenance windows.** Each container drains its own queue, so doctor translates keep working even when `asclepius-core` is down — only admin-side uploads and reprocess jobs pause.
 
 The threat model for what the doctor sees inside a session is unchanged from a LAN deployment — see [Security model](#security-model) above.
 
@@ -281,7 +286,10 @@ In `settings.yaml` under `share:`:
 | `session_ttl_minutes` | 120 | How long a verified doctor session lives before re-OTP |
 | `otp_ttl_minutes` | 10 | OTP code lifetime from request |
 | `otp_max_attempts` | 5 | Wrong-code attempts on a **single** code before it burns. Distinct from `share_lockout_after_failed`, which counts across multiple codes for the same share. |
-| `share_lockout_after_failed` | 3 | Consecutive `verify-otp` failures (across all codes on the share) before the share is auto-revoked. Applies to both manual and email delivery. |
+| `share_lockout_after_failed` | 3 | Every N consecutive `verify-otp` failures (across all codes on the share) lock the share's OTP flow for `share_lockout_minutes`. Applies to both manual and email delivery. |
+| `share_lockout_minutes` | 15 | Length of that lock. `request-otp` and `verify-otp` answer 429 + `Retry-After` meanwhile. |
+| `share_revoke_after_failed` | 10 | Consecutive `verify-otp` failures after which the share is revoked for good. |
+| `region_max_area_fraction` | 0.5 | Largest region a doctor may frame, as a fraction of the page area. Larger regions get 422. `1.0` disables the cap and brings back "Translate current page". |
 | `email_otp_resend_cooldown_seconds` | 30 | Minimum gap between two `request-otp` calls on the same email share. Returns 429 + `Retry-After` if violated. |
 | `email_otp_daily_cap` | 20 | Maximum OTP emails per share per rolling 24 h. Returns 429 and audits `otp_email_rate_limited` if violated. |
 | `email_otp_subject` | "Your access code for medical records" | Subject line of the OTP email. Supports `{code}`, `{recipient_label}`, `{expires_minutes}`, `{share_label}`, `{from_name}` (literal substitution, no expressions). |

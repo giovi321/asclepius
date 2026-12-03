@@ -41,6 +41,10 @@ interface ShareTranslateMenuProps {
   /** Called after a "current page" translate is queued so the parent
    * can refetch the document detail. */
   onQueued?: () => void;
+  /** False when the admin caps the region size below a full page
+   * (``share.region_max_area_fraction``); the full-page option is then
+   * hidden because the server would refuse it. */
+  allowFullPage?: boolean;
 }
 
 /**
@@ -68,6 +72,7 @@ export default function ShareTranslateMenu({
   onTargetLanguageChange,
   onStartRegionSelection,
   onQueued,
+  allowFullPage = true,
 }: ShareTranslateMenuProps) {
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -164,18 +169,20 @@ export default function ShareTranslateMenu({
   // below-sm bottom sheet.
   const menuOptions = (
     <>
-      <button
-        onClick={onTranslateCurrentPage}
-        className="w-full text-left flex items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent coarse:min-h-11"
-      >
-        <FileText className="h-4 w-4 mt-0.5 text-primary flex-shrink-0" />
-        <div className="min-w-0">
-          <div className="font-medium">Translate current page</div>
-          <div className="text-xs text-muted-foreground">
-            Page {currentPage} into {targetLanguage}.
+      {allowFullPage && (
+        <button
+          onClick={onTranslateCurrentPage}
+          className="w-full text-left flex items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent coarse:min-h-11"
+        >
+          <FileText className="h-4 w-4 mt-0.5 text-primary flex-shrink-0" />
+          <div className="min-w-0">
+            <div className="font-medium">Translate current page</div>
+            <div className="text-xs text-muted-foreground">
+              Page {currentPage} into {targetLanguage}.
+            </div>
           </div>
-        </div>
-      </button>
+        </button>
+      )}
       <button
         onClick={onTranslateRegion}
         className="w-full text-left flex items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent coarse:min-h-11"

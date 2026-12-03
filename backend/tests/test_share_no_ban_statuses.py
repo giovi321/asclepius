@@ -44,7 +44,7 @@ def test_missing_hashed_asset_answers_410(tmp_path):
 
 def test_share_mode_index_is_revalidated_and_icons_served(tmp_path, monkeypatch):
     static = _static_dir(tmp_path)
-    monkeypatch.setattr(main_mod, "STATIC_DIR", static)
+    monkeypatch.setattr(main_mod, "SHARE_STATIC_DIR", static)
     monkeypatch.setenv("ASCLEPIUS_MODE", "share")
     client = TestClient(main_mod.create_app())
 

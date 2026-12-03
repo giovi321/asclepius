@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 
 import aiosqlite
@@ -40,6 +41,25 @@ async def initialize_database(db_path: str) -> None:
             await db.commit()
 
         logger.info("Database initialized at %s", db_path)
+
+
+async def _add_column(db: aiosqlite.Connection, alter_sql: str) -> None:
+    """Run an additive ``ALTER TABLE ... ADD COLUMN``, tolerating a column
+    that already exists.
+
+    Core and share containers both run these migrations at startup on the
+    same SQLite file. The ``PRAGMA table_info`` guard in front of each call
+    is a check-then-act: when both start together, both see the column
+    missing, one adds it and the other fails with "duplicate column name",
+    which aborts that container's startup. The column being there is the
+    goal, so that error is treated as success.
+    """
+    try:
+        await db.execute(alter_sql)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower():
+            raise
+        logger.info("Column already added by another process: %s", alter_sql)
 
 
 async def _run_migrations(db: aiosqlite.Connection) -> None:
@@ -107,24 +127,32 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     if cols:
         for col in ("token_clear", "default_ocr_provider_id", "default_llm_provider_id"):
             if col not in cols:
-                await db.execute(f"ALTER TABLE document_shares ADD COLUMN {col} TEXT")
+                await _add_column(db, f"ALTER TABLE document_shares ADD COLUMN {col} TEXT")
         # otp_delivery: 'manual' (legacy default) | 'email'. Added with
         # a TEXT default so SQLite accepts ADD COLUMN with a constant
         # default; the NOT NULL constraint on the canonical schema is
         # not enforced for the additive variant (SQLite limitation) but
         # the application always supplies a value at insert time.
         if "otp_delivery" not in cols:
-            await db.execute(
+            await _add_column(
+                db,
                 "ALTER TABLE document_shares "
-                "ADD COLUMN otp_delivery TEXT NOT NULL DEFAULT 'manual'"
+                "ADD COLUMN otp_delivery TEXT NOT NULL DEFAULT 'manual'",
             )
         # consecutive_otp_failures: per-share verify-failure counter for
         # the share-level lockout. INTEGER default 0 is constant-valued
         # and accepted by SQLite ADD COLUMN.
         if "consecutive_otp_failures" not in cols:
-            await db.execute(
+            await _add_column(
+                db,
                 "ALTER TABLE document_shares "
-                "ADD COLUMN consecutive_otp_failures INTEGER NOT NULL DEFAULT 0"
+                "ADD COLUMN consecutive_otp_failures INTEGER NOT NULL DEFAULT 0",
+            )
+        # otp_locked_until: end of the timed OTP lock after repeated
+        # verify failures (UTC ISO). NULL = not locked.
+        if "otp_locked_until" not in cols:
+            await _add_column(
+                db, "ALTER TABLE document_shares ADD COLUMN otp_locked_until DATETIME"
             )
         await db.commit()
 
@@ -140,7 +168,9 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         # the column NULLable, backfill, then leave it nullable (the
         # service-layer code coalesces NULL to created_at when checking
         # idleness, so this stays correct even if a row sneaks in NULL).
-        await db.execute("ALTER TABLE document_share_sessions ADD COLUMN last_seen_at DATETIME")
+        await _add_column(
+            db, "ALTER TABLE document_share_sessions ADD COLUMN last_seen_at DATETIME"
+        )
         await db.execute(
             "UPDATE document_share_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE last_seen_at IS NULL"
         )
@@ -151,10 +181,32 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     cursor = await db.execute("PRAGMA table_info(region_translations)")
     rt_cols = {row[1] for row in await cursor.fetchall()}
     if rt_cols and "target_language" not in rt_cols:
-        await db.execute(
-            "ALTER TABLE region_translations ADD COLUMN target_language TEXT NOT NULL DEFAULT 'English'"
+        await _add_column(
+            db,
+            "ALTER TABLE region_translations ADD COLUMN target_language TEXT NOT NULL DEFAULT 'English'",
         )
         await db.commit()
+    # ── region_translations.share_id: the share whose doctor asked for the
+    # row (NULL = made from the admin app). The doctor surface only shows
+    # its own share's rows. Backfilled by ``share_secrets_and_region_scope_v1``.
+    if rt_cols and "share_id" not in rt_cols:
+        await _add_column(db, "ALTER TABLE region_translations ADD COLUMN share_id INTEGER")
+        await db.commit()
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_region_translations_share "
+        "ON region_translations(share_id, document_id)"
+    )
+    await db.commit()
+
+    # Share-secret hardening runs before the fresh-install early return so
+    # a new DB records it at once and it never runs later against rows
+    # the new code already wrote.
+    await _ensure_schema_migrations_table(db)
+    await _run_once(
+        db,
+        "share_secrets_and_region_scope_v1",
+        _migration_share_secrets_and_region_scope,
+    )
 
     # Skip the rest entirely on a fresh install (no documents yet).
     cursor = await db.execute("SELECT COUNT(*) FROM documents")
@@ -177,6 +229,57 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         _migration_consolidate_doc_types,
     )
     await _ensure_compat_view(db)
+
+
+async def _migration_share_secrets_and_region_scope(db: aiosqlite.Connection) -> None:
+    """One-shot, forward-only upgrade of stored doctor-share secrets.
+
+    - ``document_shares.token_clear``: encrypt legacy plaintext tokens.
+    - ``document_share_otps``: burn unconsumed codes. Their ``otp_hash``
+      is the old unkeyed SHA-256, which the new verify path no longer
+      accepts; the doctor simply requests a new code.
+    - ``document_share_sessions``: revoke live sessions. Their ``id`` is
+      the raw cookie value; new rows store its hash, so the old ones can
+      no longer be looked up anyway. Doctors re-verify with a new code.
+    - ``region_translations.share_id``: backfill from the share audit
+      (``translate`` rows carry ``region_id``). Rows whose share was
+      purged stay NULL and are therefore no longer shown to any doctor.
+
+    Each step is idempotent, so the core and share containers starting
+    at the same time cannot corrupt anything by both running it.
+    """
+    from asclepius.share.atrest import encrypt_secret, is_encrypted
+
+    cursor = await db.execute(
+        "SELECT id, token_clear FROM document_shares WHERE token_clear IS NOT NULL"
+    )
+    for share_id, token in await cursor.fetchall():
+        if not is_encrypted(token):
+            await db.execute(
+                "UPDATE document_shares SET token_clear = ? WHERE id = ?",
+                (encrypt_secret(token), share_id),
+            )
+    await db.execute(
+        """UPDATE document_share_otps
+              SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
+            WHERE consumed_at IS NULL OR otp_clear IS NOT NULL"""
+    )
+    await db.execute(
+        """UPDATE document_share_sessions
+              SET revoked_at = CURRENT_TIMESTAMP
+            WHERE revoked_at IS NULL"""
+    )
+    await db.execute(
+        """UPDATE region_translations
+              SET share_id = (
+                  SELECT a.share_id FROM document_share_audit a
+                   WHERE a.action = 'translate'
+                     AND json_extract(a.detail, '$.kind') = 'region'
+                     AND json_extract(a.detail, '$.region_id') = region_translations.id
+                   LIMIT 1)
+            WHERE share_id IS NULL"""
+    )
+    await db.commit()
 
 
 async def _ensure_schema_migrations_table(db: aiosqlite.Connection) -> None:

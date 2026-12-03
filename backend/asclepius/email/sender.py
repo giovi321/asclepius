@@ -134,6 +134,19 @@ def _build_message(
     return msg
 
 
+# Upper bound on one SMTP exchange, whatever settings.yaml says, so a slow
+# or tarpitting server cannot hold a request open indefinitely.
+SMTP_MAX_TIMEOUT_SECONDS = 60
+
+
+def _smtp_timeout(value) -> float:
+    try:
+        t = float(value)
+    except (TypeError, ValueError):
+        return 15.0
+    return min(max(t, 1.0), float(SMTP_MAX_TIMEOUT_SECONDS))
+
+
 async def _dispatch(cfg: AppConfig, msg: EmailMessage, to: str) -> None:
     """Send a pre-built message; raises :class:`EmailSendError` on failure."""
     smtp = cfg.smtp
@@ -155,7 +168,7 @@ async def _dispatch(cfg: AppConfig, msg: EmailMessage, to: str) -> None:
             password=smtp.password or None,
             use_tls=smtp.use_tls,
             start_tls=smtp.use_starttls and not smtp.use_tls,
-            timeout=smtp.timeout_seconds,
+            timeout=_smtp_timeout(smtp.timeout_seconds),
         )
     except EmailSendError:
         raise

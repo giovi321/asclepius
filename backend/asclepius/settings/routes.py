@@ -24,6 +24,8 @@ from asclepius.audit.service import audit_log, get_client_ip
 from asclepius.auth.session import get_current_user, require_role
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
+from asclepius.email.sender import SMTP_MAX_TIMEOUT_SECONDS
+from asclepius.util.net import UnsafeUrlError, same_url, validate_outbound_url
 
 from .backup_routes import _backup_state_block
 from .backup_routes import router as backup_router
@@ -55,6 +57,11 @@ router.include_router(view_prefs_router)
 @router.get("")
 async def get_settings(current_user: dict = Depends(get_current_user)):
     config = get_config()
+    if current_user.get("role") != "admin":
+        # Non-admins only need to know whether email OTP delivery is
+        # available (share dialog). Provider URLs, OIDC and SMTP details,
+        # vault paths and backup state stay admin-only.
+        return {"smtp": {"enabled": config.smtp.enabled}}
     return {
         "llm": {
             "extraction_timeout": config.llm.extraction_timeout,
@@ -148,6 +155,26 @@ async def get_settings(current_user: dict = Depends(get_current_user)):
     }
 
 
+# Secrets that are sent to an admin-configured address. A stored secret is
+# kept only while its address is unchanged: changing the address requires
+# the secret in the same request, so a saved secret can never be pointed
+# at a new host without knowing it. (address field, secret field)
+_SECRET_DESTINATIONS = (
+    ("smtp_host", "smtp_password"),
+    ("oidc_provider_url", "oidc_client_secret"),
+    ("ocr_remote_url", "ocr_remote_api_key"),
+)
+# PATCH fields holding outbound URLs, validated like provider base URLs.
+_URL_FIELDS = ("oidc_provider_url", "ocr_remote_url", "llm_vision_ollama_url")
+
+
+def _config_value(config, key: str):
+    obj = config
+    for part in _SETTINGS_MAP[key][2].split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
 class SettingsUpdate(BaseModel):
     # LLM
     extraction_timeout: int | None = None
@@ -215,7 +242,7 @@ class SettingsUpdate(BaseModel):
     smtp_use_starttls: bool | None = None
     smtp_from_address: str | None = None
     smtp_from_name: str | None = None
-    smtp_timeout_seconds: int | None = None
+    smtp_timeout_seconds: int | None = Field(default=None, ge=1, le=SMTP_MAX_TIMEOUT_SECONDS)
     # Share — email OTP template + safety limits
     share_email_otp_subject: str | None = None
     share_email_otp_body: str | None = None
@@ -436,6 +463,28 @@ async def update_settings(
 
     config = get_config()
 
+    for field in _URL_FIELDS:
+        if field in changes:
+            try:
+                changes[field] = validate_outbound_url(changes[field], field=field)
+            except UnsafeUrlError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+    for addr_field, secret_field in _SECRET_DESTINATIONS:
+        if addr_field not in changes or changes.get(secret_field):
+            continue
+        current_addr = _config_value(config, addr_field) or ""
+        if not _config_value(config, secret_field):
+            continue
+        if same_url(changes[addr_field], current_addr):
+            continue
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Re-enter {secret_field} when changing {addr_field}; "
+                "a saved secret is not sent to a new address"
+            ),
+        )
+
     # Resolve final translation language allow-list + default for cross-field validation.
     if "translation_allowed_languages" in changes or "translation_target_language" in changes:
         new_allowed = changes.get(
@@ -544,4 +593,6 @@ async def update_settings(
         ip_address=ip,
     )
 
-    return {"status": "saved", "changes": changes}
+    # Key names only: echoing values would hand submitted secrets back in
+    # the response body (and to anything that logs it).
+    return {"status": "saved", "changes": sorted(changes.keys())}

@@ -323,8 +323,7 @@ async def oidc_callback(
     # claim is mutable at the IdP and only used to adopt an existing local
     # account that has never been bound (first SSO login after upgrade).
     cursor = await db.execute(
-        "SELECT id, username, display_name, role FROM users "
-        "WHERE oidc_issuer = ? AND oidc_sub = ?",
+        "SELECT id, username, display_name, role FROM users WHERE oidc_issuer = ? AND oidc_sub = ?",
         (oidc_issuer, oidc_sub),
     )
     user = await cursor.fetchone()

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import logging
 import re
-from pathlib import Path
 
 import aiosqlite
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -25,15 +24,9 @@ from pydantic import BaseModel, Field
 from asclepius.audit.service import get_client_ip
 from asclepius.config import first_enabled_provider, get_config
 from asclepius.db.connection import get_db
-from asclepius.documents.service import (
-    get_document,
-    get_document_links,
-    get_document_sections,
-    get_related_records,
-)
 from asclepius.pipeline.text_utils import strip_chandra_markup
+from asclepius.share import read_store, regions
 from asclepius.share import service as share_service
-from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS, project
 from asclepius.share.dependencies import get_share_session, session_tag
 from asclepius.share.rate_limit import translate_allowed, translate_headroom
 from asclepius.share.watermark import (
@@ -41,7 +34,7 @@ from asclepius.share.watermark import (
     watermark_image_bytes,
     watermark_pdf_bytes,
 )
-from asclepius.util.paths import UnsafePathError, safe_vault_join
+from asclepius.util.paths import UnsafePathError
 
 # Doctor-side region-translation text is rendered with
 # ``whitespace-pre-wrap``, so the paragraph-break ``\n\n`` that
@@ -98,24 +91,17 @@ async def _ensure_doc_in_share(db: aiosqlite.Connection, share_id: int, doc_id: 
     404 because the public proxy's fail2ban jail counts 404 toward an IP
     ban, and a document removed from a share mid-session is a normal
     state for the doctor.
+
+    Returns the read store's shared-document dict: the allowlisted fields
+    plus ``has_file`` and the internal ``file_path`` / ``file_ext`` keys,
+    which never leave the server.
     """
-    if not await share_service.share_has_document(db, share_id, doc_id):
+    if not await read_store.share_has_document(db, share_id, doc_id):
         raise HTTPException(status_code=410, detail="Document not in this share")
-    doc = await get_document(db, doc_id)
+    doc = await read_store.get_shared_document(db, share_id, doc_id)
     if not doc:
         raise HTTPException(status_code=410, detail="Document not found")
     return doc
-
-
-def _file_on_disk(file_path: str | None) -> bool:
-    """True when the vault file exists, so the UI never asks for a file
-    that would only answer an error."""
-    if not file_path:
-        return False
-    try:
-        return safe_vault_join(Path(get_config().vault.root_path), file_path).is_file()
-    except UnsafePathError:
-        return False
 
 
 # ── Endpoints ────────────────────────────────────────────────────
@@ -131,33 +117,11 @@ async def share_me(
     cfg = get_config()
 
     # Patient display name for the dashboard header.
-    cursor = await db.execute(
-        "SELECT display_name FROM patients WHERE id = ?",
-        (session["patient_id"],),
-    )
-    row = await cursor.fetchone()
-    patient_name = row[0] if row else "Patient"
+    patient_name = await read_store.get_patient_display_name(db, session)
 
-    docs = await share_service.share_documents(db, session["share_id"])
-    # Strip vault path/file_hash from the doctor-facing shape — not
-    # needed and could leak storage details.
-    safe_docs = [
-        {
-            "id": d["id"],
-            "doc_type": d.get("doc_type"),
-            "event_date": d.get("event_date"),
-            "issued_date": d.get("issued_date"),
-            "summary_en": d.get("summary_en"),
-            "summary_original": d.get("summary_original"),
-            "doctor_name": d.get("doctor_name"),
-            "facility_name": d.get("facility_name"),
-            "specialty_display": d.get("specialty_display"),
-            "language_source": d.get("language_source"),
-            "page_count": d.get("page_count"),
-            "original_filename": d.get("original_filename"),
-        }
-        for d in docs
-    ]
+    # The read store projects each entry to DOCTOR_LIST_FIELDS, so the
+    # vault path and file hash never reach the doctor-facing shape.
+    safe_docs = await read_store.share_documents(db, session["share_id"])
 
     headroom = translate_headroom(
         session_id=session["id"],
@@ -202,10 +166,10 @@ async def share_document_detail(
     # medication, and vaccination tables, plus the watermarked PDF +
     # summary, are sufficient for an outside doctor's review.
     lab_results, medications, vaccinations = [
-        project(await get_related_records(db, table, doc_id), DOCTOR_CHILD_FIELDS[table])
+        await read_store.get_child_rows(db, table, doc_id)
         for table in ("lab_results", "medications", "vaccinations")
     ]
-    sections = await get_document_sections(db, doc_id)
+    sections = await read_store.get_sections(db, doc_id)
 
     # Region translations made through THIS share only. Rows are keyed by
     # share so one doctor never sees what another share's doctor framed,
@@ -217,18 +181,8 @@ async def share_document_detail(
     # cleaned on read. ``llm_model`` is not selected (internal model
     # identifiers), and ``thumbnail_path`` collapses to ``has_thumbnail``
     # so the on-disk path never leaves the server.
-    rt_cursor = await db.execute(
-        """SELECT id, page, bbox_x, bbox_y, bbox_w, bbox_h,
-                  translated_text, thumbnail_path,
-                  target_language, created_at
-             FROM region_translations
-            WHERE document_id = ? AND share_id = ?
-            ORDER BY id DESC""",
-        (doc_id, session["share_id"]),
-    )
     region_translations = []
-    for r in await rt_cursor.fetchall():
-        item = dict(r)
+    for item in await regions.list_regions_for_share_doc(db, session["share_id"], doc_id):
         if item.get("translated_text"):
             item["translated_text"] = _compact_for_doctor(
                 strip_chandra_markup(item["translated_text"])
@@ -238,14 +192,10 @@ async def share_document_detail(
 
     # Links — but filter to only docs that are also part of this share so
     # the doctor cannot pivot to documents outside the curated set.
-    cursor = await db.execute(
-        "SELECT document_id FROM document_share_documents WHERE share_id = ?",
-        (session["share_id"],),
-    )
-    shared_ids = {row[0] for row in await cursor.fetchall()}
+    shared_ids = await read_store.shared_document_ids(db, session["share_id"])
     links = [
         link
-        for link in await get_document_links(db, doc_id)
+        for link in await read_store.get_links(db, doc_id)
         if (
             link.get("source_document_id") in shared_ids
             and link.get("target_document_id") in shared_ids
@@ -264,15 +214,12 @@ async def share_document_detail(
 
     # Allow-list the document fields the doctor surface may see, rather
     # than denying a fixed set. A denylist silently leaks any column added
-    # to ``documents`` later; this list is the explicit contract for what
-    # an outside clinician is entitled to. Everything not named here —
-    # insurance details, billing, internal tags, raw OCR text (which would
-    # bypass the watermark), vault path, infra/model identifiers, the
-    # uploader id and other internal columns — stays server-side. A
-    # boolean ``has_file`` replaces the vault path so the UI can still
-    # gate the translate / fetch affordances.
-    public_doc = {k: doc[k] for k in DOCTOR_DOC_FIELDS if k in doc}
-    public_doc["has_file"] = _file_on_disk(doc.get("file_path"))
+    # to ``documents`` later; ``DOCTOR_DOC_FIELDS`` is the explicit
+    # contract for what an outside clinician is entitled to, and the read
+    # store already projected the document through it. A boolean
+    # ``has_file`` replaces the vault path so the UI can still gate the
+    # translate / fetch affordances; the internal file keys are dropped.
+    public_doc = {k: v for k, v in doc.items() if k not in read_store.INTERNAL_DOC_KEYS}
 
     return {
         **public_doc,
@@ -294,12 +241,11 @@ async def share_head_file(
     doc = await _ensure_doc_in_share(db, session["share_id"], doc_id)
     if not doc.get("file_path"):
         raise HTTPException(status_code=410, detail="File not found")
-    cfg = get_config()
     try:
-        path = safe_vault_join(Path(cfg.vault.root_path), doc["file_path"])
+        path = read_store.resolve_shared_file(doc)
     except UnsafePathError:
         raise HTTPException(status_code=400, detail="Invalid file path")
-    if not path.is_file():
+    if path is None or not path.is_file():
         raise HTTPException(status_code=410, detail="File not found")
     return Response(status_code=200)
 
@@ -323,10 +269,10 @@ async def share_serve_file(
         raise HTTPException(status_code=410, detail="File not available")
 
     try:
-        path = safe_vault_join(Path(cfg.vault.root_path), doc["file_path"])
+        path = read_store.resolve_shared_file(doc, cfg)
     except UnsafePathError:
         raise HTTPException(status_code=400, detail="Invalid file path")
-    if not path.is_file():
+    if path is None or not path.is_file():
         raise HTTPException(status_code=410, detail="File not found")
 
     suffix = path.suffix.lower()
@@ -428,24 +374,19 @@ async def share_region_thumbnail(
     leak existence of unrelated rows.
     """
     from fastapi.responses import FileResponse
-    from asclepius.util.paths import safe_vault_join, UnsafePathError
 
     # Confirm the doc is in this share before any DB lookup on the
     # thumbnail itself; cheap permission gate keyed on the share.
     await _ensure_doc_in_share(db, session["share_id"], doc_id)
 
-    cursor = await db.execute(
-        """SELECT thumbnail_path FROM region_translations
-            WHERE id = ? AND document_id = ? AND share_id = ?""",
-        (region_id, doc_id, session["share_id"]),
+    thumbnail_path = await regions.get_region_thumbnail_path(
+        db, session["share_id"], doc_id, region_id
     )
-    row = await cursor.fetchone()
-    if not row or not row["thumbnail_path"]:
+    if not thumbnail_path:
         raise HTTPException(status_code=410, detail="Thumbnail not found")
 
-    cfg = get_config()
     try:
-        disk_path = safe_vault_join(Path(cfg.vault.root_path), row["thumbnail_path"])
+        disk_path = regions.resolve_thumbnail(thumbnail_path)
     except UnsafePathError:
         raise HTTPException(status_code=400, detail="Invalid thumbnail path")
     if not disk_path.is_file():
@@ -496,7 +437,7 @@ async def share_translate_region(
         )
 
     # Pull the share row so we can read the per-share provider defaults.
-    share_row = await share_service.get_share_by_id(db, session["share_id"])
+    share_row = await read_store.get_share_by_id(db, session["share_id"])
     share_default_ocr = (share_row or {}).get("default_ocr_provider_id") or None
     share_default_llm = (share_row or {}).get("default_llm_provider_id") or None
 
@@ -558,26 +499,19 @@ async def share_translate_region(
             detail=f"Language '{target_language}' is not in the configured allow-list",
         )
 
-    cursor = await db.execute(
-        """INSERT INTO region_translations
-              (document_id, share_id, page, bbox_x, bbox_y, bbox_w, bbox_h,
-               ocr_provider_id, llm_provider_id, target_language)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        (
-            doc_id,
-            session["share_id"],
-            body.page,
-            body.bbox.x,
-            body.bbox.y,
-            body.bbox.w,
-            body.bbox.h,
-            ocr_id,
-            llm_id,
-            target_language,
-        ),
+    region_row_id = await regions.insert_region(
+        db,
+        share_id=session["share_id"],
+        doc_id=doc_id,
+        page=body.page,
+        bbox_x=body.bbox.x,
+        bbox_y=body.bbox.y,
+        bbox_w=body.bbox.w,
+        bbox_h=body.bbox.h,
+        ocr_provider_id=ocr_id,
+        llm_provider_id=llm_id,
+        target_language=target_language,
     )
-    await db.commit()
-    region_row_id = cursor.lastrowid
 
     enqueue_job(
         queue,

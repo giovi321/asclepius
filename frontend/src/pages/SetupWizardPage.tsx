@@ -22,6 +22,7 @@ export default function SetupWizardPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [setupToken, setSetupToken] = useState("");
 
   // Patient fields (pre-filled from account display_name)
   const [patientName, setPatientName] = useState("");
@@ -30,6 +31,10 @@ export default function SetupWizardPage() {
 
   const goToPatient = () => {
     setError("");
+    if (!setupToken.trim()) {
+      setError("Setup token is required");
+      return;
+    }
     if (!username.trim()) {
       setError("Username is required");
       return;
@@ -63,6 +68,7 @@ export default function SetupWizardPage() {
           patientName.trim() || displayName.trim() || username.trim(),
         patient_date_of_birth: patientDob || null,
         patient_sex: patientSex || null,
+        setup_token: setupToken.trim(),
       });
       setStep("done");
     } catch (err: any) {
@@ -146,6 +152,25 @@ export default function SetupWizardPage() {
                   {error}
                 </div>
               )}
+
+              <div>
+                <label className={labelClass} htmlFor="setup-token">
+                  Setup token *
+                </label>
+                <Input
+                  id="setup-token"
+                  type="password"
+                  autoComplete="off"
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  required
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Printed in the asclepius-core container log at startup
+                  (docker compose logs asclepius-core), or the value of
+                  ASCLEPIUS_SETUP_TOKEN if you set one.
+                </p>
+              </div>
 
               <div>
                 <label className={labelClass}>Display Name</label>

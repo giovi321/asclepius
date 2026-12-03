@@ -196,7 +196,9 @@ CREATE TABLE IF NOT EXISTS vaccinations (
 CREATE TABLE IF NOT EXISTS imaging_studies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    patient_id INTEGER NOT NULL REFERENCES patients(id),
+    -- NULL = unclassified: the DICOM ingest files a study with no patient
+    -- match under unclassified/ until a user assigns it.
+    patient_id INTEGER REFERENCES patients(id),
     -- doctor_id / facility_id are kept in lockstep with the parent
     -- documents row via AFTER UPDATE triggers (see db/init.py). The
     -- corresponding human-readable name lives on documents → doctors /

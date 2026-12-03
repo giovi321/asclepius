@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -76,6 +77,8 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         summary on imaging placeholders (rows whose report PDF has
         not been attached yet) so they no longer surface stale text
         in the document view.
+      - imaging_patient_nullable_v1: rebuild imaging_studies without
+        NOT NULL on patient_id where the old schema declared it.
 
     The compat view ``documents_with_names`` is rebuilt every init.
     """
@@ -207,6 +210,14 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         "share_secrets_and_region_scope_v1",
         _migration_share_secrets_and_region_scope,
     )
+    # Before the early return too: a DB created from the old schema with
+    # no documents yet still carries the NOT NULL. On a fresh install the
+    # check finds the column nullable and only the marker is written.
+    await _run_once(
+        db,
+        "imaging_patient_nullable_v1",
+        _migration_imaging_patient_nullable,
+    )
 
     # Skip the rest entirely on a fresh install (no documents yet).
     cursor = await db.execute("SELECT COUNT(*) FROM documents")
@@ -280,6 +291,183 @@ async def _migration_share_secrets_and_region_scope(db: aiosqlite.Connection) ->
             WHERE share_id IS NULL"""
     )
     await db.commit()
+
+
+_PATIENT_NOT_NULL_RE = re.compile(r"(\bpatient_id\s+INTEGER)\s+NOT\s+NULL\b", re.IGNORECASE)
+_CREATE_IMAGING_STUDIES_RE = re.compile(
+    r"^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?imaging_studies[\"`\]]?\s*\(",
+    re.IGNORECASE,
+)
+
+
+async def _imaging_patient_id_notnull(db: aiosqlite.Connection) -> bool:
+    cursor = await db.execute("PRAGMA table_info(imaging_studies)")
+    for row in await cursor.fetchall():
+        if row[1] == "patient_id":
+            return bool(row[3])
+    return False
+
+
+async def _imaging_fk_violations(db: aiosqlite.Connection) -> set[tuple]:
+    """Foreign-key violations that involve ``imaging_studies``, as
+    ``(table, rowid, parent)``: its own references, plus child rows whose
+    parent is ``imaging_studies``. Child tables are discovered from the
+    live schema rather than listed by hand."""
+    violations: set[tuple] = set()
+    cursor = await db.execute("PRAGMA foreign_key_check(imaging_studies)")
+    violations.update((r[0], r[1], r[2]) for r in await cursor.fetchall())
+    cursor = await db.execute(
+        """SELECT DISTINCT m.name
+             FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+            WHERE m.type = 'table' AND lower(f."table") = 'imaging_studies'"""
+    )
+    for (child,) in await cursor.fetchall():
+        quoted = child.replace('"', '""')
+        cur = await db.execute(f'PRAGMA foreign_key_check("{quoted}")')
+        violations.update(
+            (r[0], r[1], r[2]) for r in await cur.fetchall() if r[2].lower() == "imaging_studies"
+        )
+    return violations
+
+
+async def _rebuild_imaging_studies(db: aiosqlite.Connection) -> bool:
+    """Steps 4-10 of the SQLite table rebuild, run inside the caller's
+    ``BEGIN IMMEDIATE`` transaction with foreign keys off. Returns False
+    when another process already did it."""
+    # Re-check under the write lock: a second container that waited on
+    # BEGIN IMMEDIATE finds the column already nullable and stops here.
+    if not await _imaging_patient_id_notnull(db):
+        logger.info("imaging_studies.patient_id already nullable, nothing to rebuild")
+        return False
+
+    cursor = await db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'imaging_studies'"
+    )
+    table_sql = (await cursor.fetchone())[0]
+    new_sql, n = _PATIENT_NOT_NULL_RE.subn(r"\1", table_sql)
+    if n != 1:
+        raise RuntimeError("imaging_studies DDL: expected one 'patient_id INTEGER NOT NULL'")
+    new_sql, n = _CREATE_IMAGING_STUDIES_RE.subn(
+        "CREATE TABLE imaging_studies_new (", new_sql, count=1
+    )
+    if n != 1:
+        raise RuntimeError("imaging_studies DDL: unexpected CREATE TABLE header")
+
+    # Indexes and triggers that belong to the table; DROP TABLE removes
+    # them, so they are recreated verbatim after the rename. Automatic
+    # indexes (sql IS NULL) come back with the constraints themselves.
+    cursor = await db.execute(
+        """SELECT sql FROM sqlite_master
+            WHERE tbl_name = 'imaging_studies' AND type IN ('index', 'trigger')
+              AND sql IS NOT NULL
+            ORDER BY type = 'trigger', name"""
+    )
+    dependents = [r[0] for r in await cursor.fetchall()]
+
+    cursor = await db.execute("PRAGMA table_info(imaging_studies)")
+    old_cols = [r[1] for r in await cursor.fetchall()]
+    cursor = await db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'"
+    )
+    old_seq = None
+    if await cursor.fetchone():
+        cursor = await db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'imaging_studies'")
+        row = await cursor.fetchone()
+        old_seq = row[0] if row else None
+    cursor = await db.execute("SELECT COUNT(*) FROM imaging_studies")
+    old_count = (await cursor.fetchone())[0]
+    before = await _imaging_fk_violations(db)
+
+    await db.execute(new_sql)
+    cursor = await db.execute("PRAGMA table_info(imaging_studies_new)")
+    new_cols = [r[1] for r in await cursor.fetchall()]
+    if new_cols != old_cols:
+        raise RuntimeError(f"imaging_studies rebuild: column mismatch {old_cols} vs {new_cols}")
+    col_list = ", ".join('"' + c.replace('"', '""') + '"' for c in old_cols)
+    await db.execute(
+        f"INSERT INTO imaging_studies_new ({col_list}) SELECT {col_list} FROM imaging_studies"
+    )
+    # foreign_keys is OFF, so this neither cascades into imaging_series
+    # nor fails on the rows that still point at imaging_studies.
+    await db.execute("DROP TABLE imaging_studies")
+    # legacy_alter_table=ON: the rename only renames the table. Child
+    # tables already reference "imaging_studies" by name, so nothing in
+    # them needs rewriting, and the documents → imaging_studies sync
+    # triggers are not re-parsed while the old table is gone.
+    await db.execute("PRAGMA legacy_alter_table=ON")
+    await db.execute("ALTER TABLE imaging_studies_new RENAME TO imaging_studies")
+    for sql in dependents:
+        await db.execute(sql)
+    # Keep the AUTOINCREMENT high-water mark so ids of deleted studies are
+    # never handed out again.
+    if old_seq is not None:
+        cursor = await db.execute(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'imaging_studies'",
+            (old_seq,),
+        )
+        if cursor.rowcount == 0:
+            await db.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('imaging_studies', ?)",
+                (old_seq,),
+            )
+
+    cursor = await db.execute("SELECT COUNT(*) FROM imaging_studies")
+    if (await cursor.fetchone())[0] != old_count:
+        raise RuntimeError("imaging_studies rebuild: row count changed")
+    if await _imaging_patient_id_notnull(db):
+        raise RuntimeError("imaging_studies rebuild: patient_id still NOT NULL")
+    after = await _imaging_fk_violations(db)
+    introduced = after - before
+    if introduced:
+        raise RuntimeError(f"imaging_studies rebuild: foreign_key_check failed: {introduced}")
+    if before:
+        logger.warning(
+            "imaging_studies has %d pre-existing foreign-key violations (left as they were)",
+            len(before),
+        )
+    return True
+
+
+async def _migration_imaging_patient_nullable(db: aiosqlite.Connection) -> None:
+    """Drop NOT NULL from ``imaging_studies.patient_id``.
+
+    The DICOM ingest writes NULL for a study with no patient match, but
+    databases created from a schema.sql that declared the column NOT NULL
+    reject that insert. SQLite cannot drop NOT NULL in place, so this
+    follows the 12-step rebuild in
+    https://www.sqlite.org/lang_altertable.html#otheralter: foreign keys
+    off (outside any transaction), one ``BEGIN IMMEDIATE`` transaction to
+    create the new table from the live DDL, copy, drop, rename and
+    recreate indexes/triggers, a foreign-key check, then commit.
+
+    A no-op when the column is already nullable (fresh installs, and the
+    older databases created before the NOT NULL). Core and share
+    containers can run this at the same time: the second one blocks on
+    BEGIN IMMEDIATE, re-checks the column and finds nothing to do.
+    """
+    if not await _imaging_patient_id_notnull(db):
+        return
+    # PRAGMA foreign_keys is a no-op inside a transaction; close any
+    # implicit one first.
+    await db.commit()
+    cursor = await db.execute("PRAGMA foreign_keys")
+    fk_was_on = bool((await cursor.fetchone())[0])
+    cursor = await db.execute("PRAGMA legacy_alter_table")
+    legacy_was_on = bool((await cursor.fetchone())[0])
+    await db.execute("PRAGMA foreign_keys=OFF")
+    try:
+        await db.execute("BEGIN IMMEDIATE")
+        try:
+            rebuilt = await _rebuild_imaging_studies(db)
+        except BaseException:
+            await db.rollback()
+            raise
+        await db.commit()
+        if rebuilt:
+            logger.info("Migration: imaging_studies.patient_id is now nullable")
+    finally:
+        await db.execute(f"PRAGMA legacy_alter_table={'ON' if legacy_was_on else 'OFF'}")
+        await db.execute(f"PRAGMA foreign_keys={'ON' if fk_was_on else 'OFF'}")
 
 
 async def _ensure_schema_migrations_table(db: aiosqlite.Connection) -> None:

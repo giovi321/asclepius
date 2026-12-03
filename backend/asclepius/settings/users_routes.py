@@ -92,6 +92,18 @@ async def update_user(
     set_clause = ", ".join(f"{k} = ?" for k in updates)
     values = list(updates.values()) + [user_id]
     await db.execute(f"UPDATE users SET {set_clause} WHERE id = ?", values)
+
+    # A password or role change must end the user's existing sessions,
+    # otherwise a stolen cookie survives the reset for the session lifetime.
+    # The admin's own current session is kept when they edit themselves.
+    revoked = 0
+    if "password_hash" in updates or "role" in updates:
+        cursor = await db.execute(
+            """UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP
+               WHERE user_id = ? AND revoked_at IS NULL AND session_id != ?""",
+            (user_id, current_user.get("_session_id") or ""),
+        )
+        revoked = cursor.rowcount or 0
     await db.commit()
     await audit_log(
         db,
@@ -99,7 +111,7 @@ async def update_user(
         "user.update",
         "user",
         user_id,
-        {"changed": list(updates.keys())},
+        {"changed": list(updates.keys()), "sessions_revoked": revoked},
         get_client_ip(request),
     )
     return {"ok": True}

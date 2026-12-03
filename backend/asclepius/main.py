@@ -141,6 +141,30 @@ class HashedAssets(StaticFiles):
         return response
 
 
+async def _start_share_export():
+    """Core mode: create the share export and state directories, ensure
+    the state schema and start the export reconcile loop.
+
+    A failure here is logged and leaves core running without the loop:
+    nothing on the core side depends on the export.
+    """
+    import asyncio
+
+    from asclepius.share.export import _describe, run_reconcile_loop
+    from asclepius.share.paths import export_dir, state_dir
+    from asclepius.share.state import ensure_state_schema
+
+    log = logging.getLogger("asclepius")
+    try:
+        export_dir().mkdir(parents=True, exist_ok=True)
+        state_dir().mkdir(parents=True, exist_ok=True)
+        await ensure_state_schema()
+    except Exception as exc:
+        log.error("Share export disabled, cannot prepare its directories: %s", _describe(exc))
+        return None
+    return asyncio.create_task(run_reconcile_loop())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: startup and shutdown."""
@@ -171,6 +195,7 @@ async def lifespan(app: FastAPI):
     app.state.pipeline_auto_stopped = False
     app.state.pipeline_auto_stop_reason = ""
     app.state.backup_task = None
+    app.state.share_export_task = None
 
     if mode == "core":
         from asclepius.db.connection import open_db
@@ -190,6 +215,8 @@ async def lifespan(app: FastAPI):
             from asclepius.backup.scheduler import start_backup_scheduler
 
             app.state.backup_task = asyncio.create_task(start_backup_scheduler(config, app.state))
+
+        app.state.share_export_task = await _start_share_export()
     elif mode == "share":
         import asyncio
         from asclepius.pipeline.watcher import start_translate_worker
@@ -203,6 +230,8 @@ async def lifespan(app: FastAPI):
         app.state.pipeline_task.cancel()
     if app.state.backup_task:
         app.state.backup_task.cancel()
+    if app.state.share_export_task:
+        app.state.share_export_task.cancel()
 
 
 def _api_docs_enabled(mode: str, environment: str) -> bool:

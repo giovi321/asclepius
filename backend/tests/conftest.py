@@ -69,6 +69,15 @@ _AUTH_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
 
 @pytest.fixture(autouse=True)
+def _share_export_dirs(tmp_path, monkeypatch):
+    """Keep the share export and state directories inside each test's tmp
+    dir. Their default is a sibling of the DB's parent directory, which
+    under pytest is shared by every test of the run."""
+    monkeypatch.setenv("ASCLEPIUS_SHARE_EXPORT_DIR", str(tmp_path / "share-export"))
+    monkeypatch.setenv("ASCLEPIUS_SHARE_STATE_DIR", str(tmp_path / "share-state"))
+
+
+@pytest.fixture(autouse=True)
 def _reset_rate_limit():
     """Clear the in-process login and chat rate limiters between tests."""
     from asclepius.auth import rate_limit

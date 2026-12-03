@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import sqlite3
 from pathlib import Path
 
 import aiosqlite
@@ -40,6 +41,25 @@ async def initialize_database(db_path: str) -> None:
             await db.commit()
 
         logger.info("Database initialized at %s", db_path)
+
+
+async def _add_column(db: aiosqlite.Connection, alter_sql: str) -> None:
+    """Run an additive ``ALTER TABLE ... ADD COLUMN``, tolerating a column
+    that already exists.
+
+    Core and share containers both run these migrations at startup on the
+    same SQLite file. The ``PRAGMA table_info`` guard in front of each call
+    is a check-then-act: when both start together, both see the column
+    missing, one adds it and the other fails with "duplicate column name",
+    which aborts that container's startup. The column being there is the
+    goal, so that error is treated as success.
+    """
+    try:
+        await db.execute(alter_sql)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower():
+            raise
+        logger.info("Column already added by another process: %s", alter_sql)
 
 
 async def _run_migrations(db: aiosqlite.Connection) -> None:
@@ -107,29 +127,33 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     if cols:
         for col in ("token_clear", "default_ocr_provider_id", "default_llm_provider_id"):
             if col not in cols:
-                await db.execute(f"ALTER TABLE document_shares ADD COLUMN {col} TEXT")
+                await _add_column(db, f"ALTER TABLE document_shares ADD COLUMN {col} TEXT")
         # otp_delivery: 'manual' (legacy default) | 'email'. Added with
         # a TEXT default so SQLite accepts ADD COLUMN with a constant
         # default; the NOT NULL constraint on the canonical schema is
         # not enforced for the additive variant (SQLite limitation) but
         # the application always supplies a value at insert time.
         if "otp_delivery" not in cols:
-            await db.execute(
+            await _add_column(
+                db,
                 "ALTER TABLE document_shares "
-                "ADD COLUMN otp_delivery TEXT NOT NULL DEFAULT 'manual'"
+                "ADD COLUMN otp_delivery TEXT NOT NULL DEFAULT 'manual'",
             )
         # consecutive_otp_failures: per-share verify-failure counter for
         # the share-level lockout. INTEGER default 0 is constant-valued
         # and accepted by SQLite ADD COLUMN.
         if "consecutive_otp_failures" not in cols:
-            await db.execute(
+            await _add_column(
+                db,
                 "ALTER TABLE document_shares "
-                "ADD COLUMN consecutive_otp_failures INTEGER NOT NULL DEFAULT 0"
+                "ADD COLUMN consecutive_otp_failures INTEGER NOT NULL DEFAULT 0",
             )
         # otp_locked_until: end of the timed OTP lock after repeated
         # verify failures (UTC ISO). NULL = not locked.
         if "otp_locked_until" not in cols:
-            await db.execute("ALTER TABLE document_shares ADD COLUMN otp_locked_until DATETIME")
+            await _add_column(
+                db, "ALTER TABLE document_shares ADD COLUMN otp_locked_until DATETIME"
+            )
         await db.commit()
 
     # ── document_share_sessions.last_seen_at (idempotent). Drives the
@@ -144,7 +168,9 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
         # the column NULLable, backfill, then leave it nullable (the
         # service-layer code coalesces NULL to created_at when checking
         # idleness, so this stays correct even if a row sneaks in NULL).
-        await db.execute("ALTER TABLE document_share_sessions ADD COLUMN last_seen_at DATETIME")
+        await _add_column(
+            db, "ALTER TABLE document_share_sessions ADD COLUMN last_seen_at DATETIME"
+        )
         await db.execute(
             "UPDATE document_share_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE last_seen_at IS NULL"
         )
@@ -155,15 +181,16 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     cursor = await db.execute("PRAGMA table_info(region_translations)")
     rt_cols = {row[1] for row in await cursor.fetchall()}
     if rt_cols and "target_language" not in rt_cols:
-        await db.execute(
-            "ALTER TABLE region_translations ADD COLUMN target_language TEXT NOT NULL DEFAULT 'English'"
+        await _add_column(
+            db,
+            "ALTER TABLE region_translations ADD COLUMN target_language TEXT NOT NULL DEFAULT 'English'",
         )
         await db.commit()
     # ── region_translations.share_id: the share whose doctor asked for the
     # row (NULL = made from the admin app). The doctor surface only shows
     # its own share's rows. Backfilled by ``share_secrets_and_region_scope_v1``.
     if rt_cols and "share_id" not in rt_cols:
-        await db.execute("ALTER TABLE region_translations ADD COLUMN share_id INTEGER")
+        await _add_column(db, "ALTER TABLE region_translations ADD COLUMN share_id INTEGER")
         await db.commit()
     await db.execute(
         "CREATE INDEX IF NOT EXISTS idx_region_translations_share "

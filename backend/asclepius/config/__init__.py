@@ -33,8 +33,10 @@ from .resolver import (
     get_active_ocr_provider_config,
     get_active_vision_provider_config,
     get_config,
+    get_share_secret_key,
     load_config,
     resolve_credential,
+    run_mode,
 )
 # Private helpers (prefixed with ``_``) remain importable via
 # ``from asclepius.config.resolver import _first_enabled_llm`` etc; they are
@@ -66,6 +68,8 @@ __all__ = [
     "get_active_ocr_provider_config",
     "get_active_vision_provider_config",
     "get_config",
+    "get_share_secret_key",
     "load_config",
     "resolve_credential",
+    "run_mode",
 ]

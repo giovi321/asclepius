@@ -76,6 +76,9 @@ def test_api_docs_exposure(share_app, monkeypatch, mode, env, served):
     monkeypatch.setenv("ASCLEPIUS_ENV", env)
     # Production refuses to start without secure cookies.
     monkeypatch.setenv("ASCLEPIUS_COOKIE_SECURE", "1" if env == "production" else "0")
+    if mode == "share":
+        # Share mode refuses to start in production with the core key.
+        monkeypatch.delenv("ASCLEPIUS_SECRET_KEY", raising=False)
     get_config.cache_clear()
     assert get_config().server.environment == env
     client = TestClient(create_app())

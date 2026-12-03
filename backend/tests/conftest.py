@@ -24,6 +24,7 @@ os.environ["ASCLEPIUS_CONFIG_PATH"] = "nonexistent.yaml"
 os.environ["ASCLEPIUS_ENV"] = "development"
 os.environ["ASCLEPIUS_COOKIE_SECURE"] = "0"
 os.environ["ASCLEPIUS_SECRET_KEY"] = "test-secret-key-that-is-at-least-32-chars-long"
+os.environ["ASCLEPIUS_SHARE_SECRET_KEY"] = "test-share-secret-key-independent-of-the-core-key"
 
 
 @pytest.fixture(scope="session")

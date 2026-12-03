@@ -36,7 +36,7 @@ from typing import AsyncGenerator
 
 import aiosqlite
 
-from asclepius.db.connection import _apply_pragmas, open_db
+from asclepius.db.connection import open_db
 from asclepius.share.paths import export_db_path, state_db_path
 
 logger = logging.getLogger(__name__)
@@ -242,8 +242,7 @@ async def open_share_db(
     state = Path(state_path) if state_path is not None else state_db_path()
     export = Path(export_path) if export_path is not None else export_db_path()
     await _ensure_ready(state)
-    async with aiosqlite.connect(state.resolve().as_uri(), uri=True) as db:
-        await _apply_pragmas(db)
+    async with open_db(state.resolve().as_uri(), uri=True) as db:
         await _attach_export(db, export)
         yield db
 

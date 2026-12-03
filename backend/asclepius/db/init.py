@@ -120,6 +120,21 @@ async def _run_migrations(db: aiosqlite.Connection) -> None:
     """)
     await db.commit()
 
+    # ── users.oidc_issuer / oidc_sub: the stable SSO identity. Existing
+    # users get it on their next OIDC login (matched by username once,
+    # then bound). The partial unique index keeps one local account per
+    # IdP identity.
+    cursor = await db.execute("PRAGMA table_info(users)")
+    user_cols = {row[1] for row in await cursor.fetchall()}
+    for col in ("oidc_issuer", "oidc_sub"):
+        if col not in user_cols:
+            await _add_column(db, f"ALTER TABLE users ADD COLUMN {col} TEXT")
+    await db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_identity "
+        "ON users(oidc_issuer, oidc_sub) WHERE oidc_sub IS NOT NULL"
+    )
+    await db.commit()
+
     # ── document_shares additive columns (idempotent). Older installs
     # only had token_hash; later iterations added the raw URL token (so
     # admins can recopy a link) and per-share OCR / LLM defaults (so a

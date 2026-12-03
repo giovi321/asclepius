@@ -324,8 +324,11 @@ async def move_vault_file(
 
     # Perform the move + update DB rows whose file_path is anchored at
     # the source. We update both an exact match (a regular file or a
-    # study folder) and any ``file_path LIKE 'src/%'`` rows (per-frame
-    # documents pre-collapse, lab subfiles, etc.).
+    # study folder) and any row under ``src/`` (per-frame documents
+    # pre-collapse, lab subfiles, etc.). The prefix test is an exact
+    # SUBSTR comparison: LIKE would treat ``_`` / ``%`` in folder names as
+    # wildcards (and match case-insensitively), dragging in other
+    # folders' rows.
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
         shutil.move(str(src), str(dst))
@@ -333,10 +336,12 @@ async def move_vault_file(
         logger.exception("Vault move failed: %s -> %s", src, dst)
         raise HTTPException(status_code=500, detail=f"Move failed: {exc}")
 
+    prefix = src_rel + "/"
+    plen = len(prefix)
     affected_doc_ids: list[int] = []
     cursor = await db.execute(
-        "SELECT id FROM documents WHERE file_path = ? OR file_path LIKE ?",
-        (src_rel, src_rel + "/%"),
+        "SELECT id FROM documents WHERE file_path = ? OR SUBSTR(file_path, 1, ?) = ?",
+        (src_rel, plen, prefix),
     )
     affected_doc_ids = [r[0] for r in await cursor.fetchall()]
 
@@ -347,8 +352,8 @@ async def move_vault_file(
     await db.execute(
         "UPDATE documents SET file_path = ? || SUBSTR(file_path, ?), "
         "updated_at = CURRENT_TIMESTAMP "
-        "WHERE file_path LIKE ?",
-        (dst_rel, len(src_rel) + 1, src_rel + "/%"),
+        "WHERE SUBSTR(file_path, 1, ?) = ?",
+        (dst_rel, len(src_rel) + 1, plen, prefix),
     )
     # Imaging study + series folder paths follow the same prefix update.
     await db.execute(
@@ -357,13 +362,13 @@ async def move_vault_file(
     )
     await db.execute(
         "UPDATE imaging_studies SET folder_path = ? || SUBSTR(folder_path, ?) "
-        "WHERE folder_path LIKE ?",
-        (dst_rel, len(src_rel) + 1, src_rel + "/%"),
+        "WHERE SUBSTR(folder_path, 1, ?) = ?",
+        (dst_rel, len(src_rel) + 1, plen, prefix),
     )
     await db.execute(
         "UPDATE imaging_series SET folder_path = ? || SUBSTR(folder_path, ?) "
-        "WHERE folder_path = ? OR folder_path LIKE ?",
-        (dst_rel, len(src_rel) + 1, src_rel, src_rel + "/%"),
+        "WHERE folder_path = ? OR SUBSTR(folder_path, 1, ?) = ?",
+        (dst_rel, len(src_rel) + 1, src_rel, plen, prefix),
     )
 
     await db.commit()

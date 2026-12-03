@@ -24,7 +24,7 @@ from asclepius.config import AppConfig, OcrProviderEntry, first_enabled_provider
 from asclepius.db.connection import open_db
 from asclepius.llm.prompt_manager import get_prompt
 from asclepius.pipeline.ocr import _llm_vision_page_with_retry
-from asclepius.pipeline.vision_io import compress_image_for_vision
+from asclepius.pipeline.vision_io import capped_dpi, compress_image_for_vision
 from asclepius.pipeline.provider_factory import _build_llm_provider, get_llm_provider
 from asclepius.pipeline.stage_events import (
     STAGE_REGION_OCR,
@@ -72,7 +72,7 @@ async def _ocr_pil_image(
     in this codebase yet.
     """
     if provider is not None and provider.type == "llm_vision":
-        b64 = compress_image_for_vision(img)
+        b64 = await asyncio.to_thread(compress_image_for_vision, img)
         text = await _llm_vision_page_with_retry(
             b64,
             config,
@@ -82,7 +82,7 @@ async def _ocr_pil_image(
         return text, provider.name or "llm_vision"
 
     lang = (provider.language if provider else None) or config.ocr.language
-    text = pytesseract.image_to_string(img, lang=lang)
+    text = await asyncio.to_thread(pytesseract.image_to_string, img, lang=lang)
     label = (provider.name if provider else None) or "tesseract"
     return text, label
 
@@ -184,13 +184,15 @@ async def translate_region(
                 await _mark_region_failed(db, region_row_id, "region_too_small")
                 return {"error": "Selected region is too small"}
 
+            def _render_clip():
+                pix = fz_page.get_pixmap(dpi=capped_dpi(fz_page, 300, clip), clip=clip)
+                return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
             try:
-                pix = fz_page.get_pixmap(dpi=300, clip=clip)
+                img = await asyncio.to_thread(_render_clip)
             except Exception as exc:
                 await _mark_region_failed(db, region_row_id, f"render: {exc}")
                 return {"error": f"Failed to render region: {exc}"}
-
-            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         finally:
             pdf.close()
 
@@ -199,7 +201,7 @@ async def translate_region(
         thumb_dir.mkdir(parents=True, exist_ok=True)
         thumb_name = f"{uuid.uuid4().hex}.png"
         thumb_path = thumb_dir / thumb_name
-        img.save(str(thumb_path), format="PNG", optimize=True)
+        await asyncio.to_thread(img.save, str(thumb_path), format="PNG", optimize=True)
         thumb_relpath = (Path("region_translations") / str(doc_id) / thumb_name).as_posix()
         await db.execute(
             "UPDATE region_translations SET thumbnail_path = ? WHERE id = ?",

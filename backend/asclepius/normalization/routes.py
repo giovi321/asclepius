@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 import aiosqlite
 from asclepius.auth.session import get_current_user, require_role
+from asclepius.authz import accessible_patient_ids
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
 from asclepius.normalization.auto_merge import suggest_merges
@@ -128,6 +129,32 @@ def _validate_type(norm_type: str) -> dict:
     return NORM_TABLES[norm_type]
 
 
+async def _hidden_norm_ids(db: aiosqlite.Connection, tables: dict, current_user: dict) -> set[int]:
+    """Entries a non-admin must not see: used only by patients they cannot
+    access. Entries no record references (seeded reference data) and those
+    used by any accessible patient stay visible. Empty set for admins.
+    """
+    allowed = await accessible_patient_ids(db, current_user["id"])
+    if allowed is None:
+        return set()
+    referenced: set[int] = set()
+    visible: set[int] = set()
+    allowed_list = sorted(allowed)
+    marks = ",".join("?" * len(allowed_list))
+    for table, col in tables["doc_sources"]:
+        # Identifiers come from the static NORM_TABLES map, never from input.
+        cur = await db.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL")
+        referenced.update(int(r[0]) for r in await cur.fetchall())
+        if allowed_list:
+            cur = await db.execute(
+                f"SELECT DISTINCT {col} FROM {table} "
+                f"WHERE {col} IS NOT NULL AND patient_id IN ({marks})",
+                allowed_list,
+            )
+            visible.update(int(r[0]) for r in await cur.fetchall())
+    return referenced - visible
+
+
 @router.get("/{norm_type}")
 async def list_norms(
     norm_type: str,
@@ -138,10 +165,14 @@ async def list_norms(
 ):
     tables = _validate_type(norm_type)
     svc = NormService(db, tables)
-    return await svc.list_all(
+    items = await svc.list_all(
         filter_unreviewed=(filter == "unreviewed"),
         search=search,
     )
+    hidden = await _hidden_norm_ids(db, tables, current_user)
+    if hidden:
+        items = [i for i in items if i.get("id") not in hidden]
+    return items
 
 
 @router.get("/{norm_type}/{norm_id}")
@@ -152,6 +183,8 @@ async def get_norm(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     tables = _validate_type(norm_type)
+    if norm_id in await _hidden_norm_ids(db, tables, current_user):
+        raise HTTPException(status_code=404, detail="Not found")
     svc = NormService(db, tables)
     result = await svc.get_with_aliases(norm_id)
     if not result:
@@ -159,9 +192,7 @@ async def get_norm(
     return result
 
 
-@router.patch(
-    "/{norm_type}/{norm_id}", dependencies=[Depends(require_role("admin", "editor"))]
-)
+@router.patch("/{norm_type}/{norm_id}", dependencies=[Depends(require_role("admin", "editor"))])
 async def update_norm(
     norm_type: str,
     norm_id: int,
@@ -240,9 +271,7 @@ async def confirm_aliases(
     return {"ok": True}
 
 
-@router.post(
-    "/{norm_type}/merge", dependencies=[Depends(require_role("admin", "editor"))]
-)
+@router.post("/{norm_type}/merge", dependencies=[Depends(require_role("admin", "editor"))])
 async def merge_norms(
     norm_type: str,
     body: MergeRequest,
@@ -298,9 +327,7 @@ async def merge_norms_batch(
     }
 
 
-@router.delete(
-    "/{norm_type}/{norm_id}", dependencies=[Depends(require_role("admin", "editor"))]
-)
+@router.delete("/{norm_type}/{norm_id}", dependencies=[Depends(require_role("admin", "editor"))])
 async def delete_norm(
     norm_type: str,
     norm_id: int,
@@ -339,9 +366,7 @@ async def list_linked_documents(
     return await svc.list_documents(norm_id, accessible)
 
 
-@router.post(
-    "/{norm_type}/auto-merge", dependencies=[Depends(require_role("admin", "editor"))]
-)
+@router.post("/{norm_type}/auto-merge", dependencies=[Depends(require_role("admin", "editor"))])
 async def auto_merge_proposals(
     norm_type: str,
     current_user: dict = Depends(get_current_user),

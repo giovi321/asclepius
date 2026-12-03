@@ -86,13 +86,12 @@ async def test_patch_then_get_extraction_timeout_roundtrips(client):
     before = (await client.get("/api/settings")).json()["llm"]["extraction_timeout"]
     new_value = before + 17
 
-    patch_resp = await client.patch(
-        "/api/settings", json={"extraction_timeout": new_value}
-    )
+    patch_resp = await client.patch("/api/settings", json={"extraction_timeout": new_value})
     assert patch_resp.status_code == 200, patch_resp.text
     body = patch_resp.json()
     assert body["status"] == "saved"
-    assert body["changes"] == {"extraction_timeout": new_value}
+    # Key names only: values (which may be secrets) are not echoed.
+    assert body["changes"] == ["extraction_timeout"]
 
     after = (await client.get("/api/settings")).json()["llm"]["extraction_timeout"]
     assert after == new_value
@@ -102,7 +101,7 @@ async def test_patch_then_get_extraction_timeout_roundtrips(client):
 async def test_patch_then_get_ocr_language_roundtrips(client):
     patch_resp = await client.patch("/api/settings", json={"ocr_language": "deu"})
     assert patch_resp.status_code == 200, patch_resp.text
-    assert patch_resp.json()["changes"] == {"ocr_language": "deu"}
+    assert patch_resp.json()["changes"] == ["ocr_language"]
 
     after = (await client.get("/api/settings")).json()["ocr"]["language"]
     assert after == "deu"
@@ -111,20 +110,14 @@ async def test_patch_then_get_ocr_language_roundtrips(client):
 @pytest.mark.asyncio
 async def test_patch_then_get_translation_target_language_roundtrips(client):
     # Move the default to a language guaranteed to be in the allow-list.
-    allowed = (await client.get("/api/settings")).json()["llm"][
-        "translation_allowed_languages"
-    ]
+    allowed = (await client.get("/api/settings")).json()["llm"]["translation_allowed_languages"]
     assert allowed, "expected a non-empty default allow-list"
     target = allowed[0]
 
-    patch_resp = await client.patch(
-        "/api/settings", json={"translation_target_language": target}
-    )
+    patch_resp = await client.patch("/api/settings", json={"translation_target_language": target})
     assert patch_resp.status_code == 200, patch_resp.text
 
-    after = (await client.get("/api/settings")).json()["llm"][
-        "translation_target_language"
-    ]
+    after = (await client.get("/api/settings")).json()["llm"]["translation_target_language"]
     assert after == target
 
 

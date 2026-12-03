@@ -173,6 +173,12 @@ async def lifespan(app: FastAPI):
     app.state.backup_task = None
 
     if mode == "core":
+        from asclepius.db.connection import open_db
+        from asclepius.setup.routes import announce_setup_token_if_needed
+
+        async with open_db(config.database.path) as _db:
+            await announce_setup_token_if_needed(_db)
+
         if config.pipeline.watch_enabled:
             import asyncio
             from asclepius.pipeline.watcher import start_watcher

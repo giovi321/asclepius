@@ -11,27 +11,61 @@ from asclepius.authz import require_patient_access
 from asclepius.patients.service import check_patient_access
 
 
+async def require_study_access(
+    db: aiosqlite.Connection,
+    patient_id: int | None,
+    document_id: int | None,
+    current_user: dict,
+    *,
+    write: bool = False,
+) -> None:
+    """Raise 403 unless the caller may read (or with ``write`` modify) a study.
+
+    Classified studies follow the patient grant (viewer reads, owner/editor
+    writes; admins bypass). Unclassified studies (``patient_id`` NULL, the
+    default when no name matches) used to skip the check entirely; they are
+    now reserved for admins and for the uploader recorded on the study's
+    parent document, mirroring the document rule.
+    """
+    if patient_id:
+        await require_patient_access(db, patient_id, current_user, write=write)
+        return
+    if current_user.get("role") == "admin":
+        return
+    uploader = None
+    if document_id is not None:
+        cursor = await db.execute(
+            "SELECT uploaded_by_user_id FROM documents WHERE id = ?", (document_id,)
+        )
+        row = await cursor.fetchone()
+        uploader = row[0] if row else None
+    if uploader is None or uploader != current_user["id"]:
+        raise HTTPException(status_code=403, detail="No access to this study")
+
+
 async def _study_with_access(
     study_id: int,
     current_user: dict,
     db: aiosqlite.Connection,
+    *,
+    write: bool = False,
 ) -> dict:
-    """Load a study row and enforce read access, or raise 404/403.
+    """Load a study row and enforce access, or raise 404/403.
 
-    Access goes through the canonical :func:`asclepius.authz.require_patient_access`,
-    which ADDS an admin bypass this check previously lacked: admins can now
-    reach any study even without an explicit patient grant.
+    Read access by default; pass ``write=True`` from every mutating handler
+    so a viewer grant cannot edit, relink or detach a study.
     """
     cursor = await db.execute(
-        "SELECT id, document_id, patient_id, folder_path " "FROM imaging_studies WHERE id = ?",
+        "SELECT id, document_id, patient_id, folder_path FROM imaging_studies WHERE id = ?",
         (study_id,),
     )
     row = await cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Study not found")
     study = dict(row)
-    if study["patient_id"]:
-        await require_patient_access(db, study["patient_id"], current_user)
+    await require_study_access(
+        db, study["patient_id"], study["document_id"], current_user, write=write
+    )
     return study
 
 
@@ -101,8 +135,7 @@ async def list_imaging_studies_query(
         # Search is across imaging-specific text + the canonical doctor /
         # facility names that come from the parent documents row.
         conditions.append(
-            "(s.body_part LIKE ? OR s.study_description LIKE ? "
-            "OR doc.name LIKE ? OR f.name LIKE ?)"
+            "(s.body_part LIKE ? OR s.study_description LIKE ? OR doc.name LIKE ? OR f.name LIKE ?)"
         )
         params.extend([like, like, like, like])
 

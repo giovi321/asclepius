@@ -362,7 +362,7 @@ async def ai_edit_document(
                             intent_type,
                             sorted(scope or []),
                         )
-                        ctx = await build_extraction_context(db)
+                        ctx = await build_extraction_context(db, doc_id)
                         type_extraction = await _extract_type_specific(
                             llm,
                             scoped_ocr,

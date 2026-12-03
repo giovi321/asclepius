@@ -173,34 +173,60 @@ def normalize_name(name: str) -> str:
     return " ".join(result)
 
 
-async def _match_patient(db: aiosqlite.Connection, name: str | None) -> int | None:
-    """Try to match a patient name from the extraction to a known patient."""
+def escape_like(value: str) -> str:
+    """Escape ``%``, ``_`` and the escape char itself for ``LIKE ... ESCAPE '\\'``."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def _match_patient(
+    db: aiosqlite.Connection,
+    name: str | None,
+    allowed_patient_ids: set[int] | None = None,
+) -> int | None:
+    """Try to match a patient name from the extraction to a known patient.
+
+    ``name`` comes from document content (LLM extraction, DICOM PatientName),
+    so it is untrusted: LIKE wildcards are escaped, a partial match must be
+    unique, and ``allowed_patient_ids`` (when not ``None``) limits candidates
+    to the patients the uploader may write. Without that bound a document
+    naming another family member was filed straight into their chart.
+    """
     if not name:
         return None
+    if allowed_patient_ids is not None and not allowed_patient_ids:
+        return None
+
+    scope_sql = ""
+    scope_params: list[int] = []
+    if allowed_patient_ids is not None:
+        ids = sorted(int(i) for i in allowed_patient_ids)
+        scope_sql = f" AND id IN ({','.join('?' * len(ids))})"
+        scope_params = ids
 
     cursor = await db.execute(
-        "SELECT id FROM patients WHERE display_name = ? COLLATE NOCASE",
-        (name,),
+        "SELECT id FROM patients WHERE display_name = ? COLLATE NOCASE" + scope_sql,
+        (name, *scope_params),
     )
-    row = await cursor.fetchone()
-    if row:
-        return row[0]
+    rows = await cursor.fetchall()
+    if len(rows) == 1:
+        return rows[0][0]
 
     cursor = await db.execute(
-        "SELECT id FROM patients WHERE display_name LIKE ? COLLATE NOCASE",
-        (f"%{name}%",),
+        "SELECT id FROM patients WHERE display_name LIKE ? ESCAPE '\\' COLLATE NOCASE" + scope_sql,
+        (f"%{escape_like(name)}%", *scope_params),
     )
-    row = await cursor.fetchone()
-    if row:
-        return row[0]
+    rows = await cursor.fetchall()
+    if len(rows) == 1:
+        return rows[0][0]
 
     parts = name.split()
     for part in parts:
         if len(part) < 3:
             continue
         cursor = await db.execute(
-            "SELECT id FROM patients WHERE display_name LIKE ? COLLATE NOCASE",
-            (f"%{part}%",),
+            "SELECT id FROM patients WHERE display_name LIKE ? ESCAPE '\\' COLLATE NOCASE"
+            + scope_sql,
+            (f"%{escape_like(part)}%", *scope_params),
         )
         rows = await cursor.fetchall()
         if len(rows) == 1:

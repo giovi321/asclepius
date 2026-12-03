@@ -80,6 +80,35 @@ def _build_tree(
     return entries
 
 
+def _resolve_vault_path(vault_root: Path, raw: str, *, label: str = "Path") -> tuple[Path, str]:
+    """Resolve a client-supplied vault-relative path, then return it.
+
+    Returns ``(absolute_path, relative_posix)`` where ``relative_posix`` is
+    computed from the *resolved* target, so the per-user scope filter judges
+    the place the request really lands on, never the raw string. A raw
+    ``inbox/user-2/../../patients/<other>`` used to pass the filter (it saw
+    ``inbox/user-2``) while the filesystem walked the other patient's folder.
+
+    Any ``..`` segment is rejected outright, as are NUL bytes and anything
+    that resolves outside the vault (symlinks included).
+    """
+    norm = (raw or "").replace("\\", "/").strip()
+    if "\x00" in norm:
+        raise HTTPException(status_code=400, detail=f"{label} is invalid")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise HTTPException(status_code=400, detail=f"{label} must not contain '..'")
+    root = vault_root.resolve()
+    try:
+        resolved = root.joinpath(*parts).resolve()
+        rel = resolved.relative_to(root).as_posix()
+    except (ValueError, OSError):
+        raise HTTPException(status_code=400, detail=f"{label} is outside the vault")
+    if rel == ".":
+        rel = ""
+    return resolved, rel
+
+
 async def _build_user_scope(db: aiosqlite.Connection, user: dict) -> dict:
     """Compute which vault subtrees the user may see.
 
@@ -161,22 +190,15 @@ async def get_vault_tree(
     path_filter = _make_path_filter(scope)
 
     if path:
-        target = vault_root / path
-        # Security: ensure the path is within the vault
-        try:
-            target.resolve().relative_to(vault_root.resolve())
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Path is outside the vault")
+        # Resolve first, then authorize on the resolved relative path.
+        target, relative = _resolve_vault_path(vault_root, path)
+        if path_filter is not None and not path_filter(relative, True):
+            raise HTTPException(status_code=403, detail="You don't have access to this path")
         if not target.exists():
             raise HTTPException(status_code=404, detail="Path not found")
         if not target.is_dir():
             raise HTTPException(status_code=400, detail="Path is not a directory")
-        # Non-admins may only descend into paths that the filter would have
-        # allowed at the root level. Check the relative path against the filter.
-        relative = str(target.relative_to(vault_root)).replace("\\", "/")
-        if path_filter is not None and not path_filter(relative, True):
-            raise HTTPException(status_code=403, detail="You don't have access to this path")
-        children = _build_tree(target, vault_root, db_filename, path_filter)
+        children = _build_tree(target, vault_root.resolve(), db_filename, path_filter)
         return {
             "name": target.name,
             "type": "dir",
@@ -204,19 +226,15 @@ async def delete_vault_file(
     """Delete a file from the vault and its matching document record."""
     config = get_config()
     vault_root = Path(config.vault.root_path)
-    file_path = vault_root / path
+    # Resolve first, then run the scope filter on the resolved relative path.
+    file_path, normalized_path = _resolve_vault_path(vault_root, path)
+    if not normalized_path:
+        raise HTTPException(status_code=400, detail="Path is required")
 
-    # Security: ensure the path is within the vault
-    try:
-        file_path.resolve().relative_to(vault_root.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Path is outside the vault")
-
-    # Ditto for access scope — non-admins can only touch their own subtree.
+    # Non-admins can only touch their own subtree.
     scope = await _build_user_scope(db, current_user)
     path_filter = _make_path_filter(scope)
-    normalized_for_check = path.replace("\\", "/").lstrip("/")
-    if path_filter is not None and not path_filter(normalized_for_check, False):
+    if path_filter is not None and not path_filter(normalized_path, False):
         raise HTTPException(status_code=403, detail="You don't have access to this path")
 
     if not file_path.exists():
@@ -226,9 +244,6 @@ async def delete_vault_file(
         raise HTTPException(
             status_code=400, detail="Cannot delete directories. Delete files individually."
         )
-
-    # Normalize path for DB lookup (use forward slashes)
-    normalized_path = path.replace("\\", "/")
 
     # Delete the file from disk
     file_path.unlink()
@@ -276,34 +291,15 @@ async def move_vault_file(
     config = get_config()
     vault_root = Path(config.vault.root_path)
 
-    src_rel = body.from_path.replace("\\", "/").lstrip("/")
-    dst_rel = body.to_path.replace("\\", "/").lstrip("/")
+    # Resolve both ends first, then authorize on the resolved relative paths.
+    src, src_rel = _resolve_vault_path(vault_root, body.from_path, label="Source")
+    dst, dst_rel = _resolve_vault_path(vault_root, body.to_path, label="Destination")
     if not src_rel or not dst_rel:
         raise HTTPException(status_code=400, detail="Both from_path and to_path are required")
     if src_rel == dst_rel:
         return {"status": "noop", "path": dst_rel}
 
-    src = vault_root / src_rel
-    dst = vault_root / dst_rel
-
-    # Security: both paths must stay inside the vault.
-    try:
-        src.resolve().relative_to(vault_root.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Source is outside the vault")
-    # ``dst`` may not exist yet — resolve its parent instead.
-    try:
-        dst_parent = dst.parent.resolve() if dst.parent.exists() else dst.parent
-        # If parent doesn't exist yet, walk up until we find one that does
-        # so the relative-to check is meaningful.
-        check_target = dst_parent
-        while not check_target.exists() and check_target != check_target.parent:
-            check_target = check_target.parent
-        check_target.resolve().relative_to(vault_root.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Destination is outside the vault")
-
-    # Access control — both endpoints must be inside the user's scope.
+    # Access control: both endpoints must be inside the user's scope.
     scope = await _build_user_scope(db, current_user)
     path_filter = _make_path_filter(scope)
     if path_filter is not None:
@@ -345,7 +341,7 @@ async def move_vault_file(
     affected_doc_ids = [r[0] for r in await cursor.fetchall()]
 
     await db.execute(
-        "UPDATE documents SET file_path = ?, updated_at = CURRENT_TIMESTAMP " "WHERE file_path = ?",
+        "UPDATE documents SET file_path = ?, updated_at = CURRENT_TIMESTAMP WHERE file_path = ?",
         (dst_rel, src_rel),
     )
     await db.execute(

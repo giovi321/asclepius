@@ -19,9 +19,10 @@ from pydantic import BaseModel
 import aiosqlite
 import pydicom
 from asclepius.auth.session import get_current_user
-from asclepius.authz import require_patient_access
+from asclepius.authz import require_document_access
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
+from asclepius.documents.service import get_document
 from asclepius.imaging.bundles import _bundle_root_for_study, _kind_for_extension
 from asclepius.imaging.frames import (
     DICOM_EXTS,
@@ -29,8 +30,11 @@ from asclepius.imaging.frames import (
     _series_folder_with_access,
 )
 from asclepius.imaging.reports import swap_study_document
-from asclepius.imaging.service import _study_with_access, list_imaging_studies_query
-from asclepius.patients.service import check_patient_access
+from asclepius.imaging.service import (
+    _study_with_access,
+    list_imaging_studies_query,
+    require_study_access,
+)
 
 router = APIRouter()
 
@@ -96,8 +100,7 @@ async def get_imaging_study(
 
     study = dict(study)
 
-    if study["patient_id"]:
-        await require_patient_access(db, study["patient_id"], current_user)
+    await require_study_access(db, study["patient_id"], study["document_id"], current_user)
 
     # Get series
     cursor = await db.execute(
@@ -125,9 +128,7 @@ async def list_frames(
     if not series_path.exists():
         return {"frames": [], "count": 0}
 
-    frames = sorted(
-        [f.name for f in series_path.iterdir() if f.suffix.lower() in DICOM_EXTS]
-    )
+    frames = sorted([f.name for f in series_path.iterdir() if f.suffix.lower() in DICOM_EXTS])
     return {"frames": frames, "count": len(frames)}
 
 
@@ -462,7 +463,7 @@ async def list_imaging_links(
     # entry to the document detail.
     if document_id:
         cursor = await db.execute(
-            "SELECT id, original_filename, doc_type, event_date " "FROM documents WHERE id = ?",
+            "SELECT id, original_filename, doc_type, event_date FROM documents WHERE id = ?",
             (document_id,),
         )
         report_row = await cursor.fetchone()
@@ -505,19 +506,12 @@ async def add_imaging_link(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     """Link an existing document (e.g. a radiology report) to this study."""
-    study = await _study_with_access(study_id, current_user, db)
-    cursor = await db.execute(
-        "SELECT patient_id FROM documents WHERE id = ?",
-        (body.target_document_id,),
-    )
-    target = await cursor.fetchone()
+    study = await _study_with_access(study_id, current_user, db, write=True)
+    target = await get_document(db, body.target_document_id)
     if not target:
         raise HTTPException(status_code=404, detail="Target document not found")
-    target_patient = target[0]
-    if target_patient:
-        role = await check_patient_access(db, current_user["id"], target_patient)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access to target")
+    # Canonical document rule: NULL-patient targets are no longer exempt.
+    await require_document_access(db, target, current_user)
     try:
         cursor = await db.execute(
             """INSERT INTO document_links
@@ -559,7 +553,7 @@ async def update_imaging_metadata(
     imaging too — when the user fixes ``modality`` on one study the LLM
     sees the correction as a few-shot example for similar future studies.
     """
-    study = await _study_with_access(study_id, current_user, db)
+    study = await _study_with_access(study_id, current_user, db, write=True)
     document_id = study["document_id"]
 
     # Patient access ⇒ write access for now (mirror /api/documents PATCH).
@@ -620,9 +614,9 @@ async def remove_imaging_link(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     """Remove a document_links row. Validates the link belongs to this study."""
-    study = await _study_with_access(study_id, current_user, db)
+    study = await _study_with_access(study_id, current_user, db, write=True)
     cursor = await db.execute(
-        "SELECT source_document_id, target_document_id FROM document_links " "WHERE id = ?",
+        "SELECT source_document_id, target_document_id FROM document_links WHERE id = ?",
         (link_id,),
     )
     row = await cursor.fetchone()
@@ -669,7 +663,7 @@ async def attach_imaging_report(
     from asclepius.util.paths import safe_filename, safe_vault_join, UnsafePathError
     from asclepius.config import get_config
 
-    study = await _study_with_access(study_id, current_user, db)
+    study = await _study_with_access(study_id, current_user, db, write=True)
     placeholder_doc_id = study["document_id"]
 
     # JSON body fallback for the link-existing flow.
@@ -694,10 +688,10 @@ async def attach_imaging_report(
         target = await cursor.fetchone()
         if not target:
             raise HTTPException(status_code=404, detail="Target document not found")
-        if target["patient_id"]:
-            role = await check_patient_access(db, current_user["id"], target["patient_id"])
-            if not role:
-                raise HTTPException(status_code=403, detail="No access to target document")
+        # The target document is re-parented onto the study, so this is a
+        # write on it too. NULL-patient targets are no longer exempt.
+        target_doc = await get_document(db, document_id)
+        await require_document_access(db, target_doc, current_user, write=True)
         # PDF-only on the report side. We accept by extension OR by
         # libmagic when the file actually exists in the vault.
         target_path = (target["file_path"] or "").lower()
@@ -780,14 +774,17 @@ async def attach_imaging_report(
     if existing:
         dest.unlink(missing_ok=True)
         existing_id = int(existing["id"])
-        existing_patient = existing["patient_id"]
-        if existing_patient:
-            role = await check_patient_access(db, current_user["id"], existing_patient)
-            if not role:
-                raise HTTPException(
-                    status_code=409,
-                    detail="This PDF already exists in the system but you do not have access to it.",
-                )
+        # Attaching re-parents the existing document, so it needs write
+        # access, NULL-patient documents included.
+        try:
+            await require_document_access(
+                db, await get_document(db, existing_id), current_user, write=True
+            )
+        except HTTPException:
+            raise HTTPException(
+                status_code=409,
+                detail="This PDF already exists in the system but you do not have access to it.",
+            )
         await swap_study_document(db, study_id, placeholder_doc_id, existing_id, "attached")
         await db.commit()
         return {
@@ -829,7 +826,7 @@ async def detach_imaging_report(
 
     No-op when the study is already a placeholder.
     """
-    study = await _study_with_access(study_id, current_user, db)
+    study = await _study_with_access(study_id, current_user, db, write=True)
     old_doc_id = study["document_id"]
 
     # _study_with_access returns a minimal projection; pull the full row

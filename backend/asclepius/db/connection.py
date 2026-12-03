@@ -1,6 +1,8 @@
 """Async SQLite connection manager."""
 
+import sqlite3
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
 
 import aiosqlite
@@ -19,6 +21,20 @@ def get_db_path() -> str:
     """Return the active database path without opening a connection."""
     config = get_config()
     return _db_path or config.database.path
+
+
+def connect_readonly(path: str) -> sqlite3.Connection:
+    """Open a synchronous, read-only ``sqlite3`` connection to ``path``.
+
+    Opened with ``mode=ro`` so no statement on it can modify the database
+    file. Only the TEMP schema stays writable (used by the chat SQL sandbox
+    to stage patient-scoped copies before it locks the connection with
+    ``PRAGMA query_only``). The caller owns and must close the connection.
+    """
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
 
 
 async def _apply_pragmas(db: aiosqlite.Connection) -> None:

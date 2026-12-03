@@ -45,6 +45,27 @@ async def _require_write_access(
     await require_document_access(db, doc, current_user, write=True)
 
 
+async def _own_scope_prefixes(db: aiosqlite.Connection, doc: dict) -> list[str]:
+    """Vault prefixes that belong to ``doc``'s own patient / uploader.
+
+    ``patients/<slug>/`` and ``inbox/<slug>/`` for the document's patient,
+    ``unclassified/user-<id>/`` and ``inbox/user-<id>/`` for its uploader.
+    Used to bound operations that take a vault path as input (relink) or
+    act on the recorded ``file_path`` (replace-file cleanup), so write access
+    on one document never becomes access to another patient's files.
+    """
+    prefixes: list[str] = []
+    if doc.get("patient_id"):
+        cursor = await db.execute("SELECT slug FROM patients WHERE id = ?", (doc["patient_id"],))
+        row = await cursor.fetchone()
+        if row and row[0]:
+            prefixes += [f"patients/{row[0]}/", f"inbox/{row[0]}/"]
+    uploader = doc.get("uploaded_by_user_id")
+    if uploader is not None:
+        prefixes += [f"unclassified/user-{uploader}/", f"inbox/user-{uploader}/"]
+    return prefixes
+
+
 def _resolve_vault_file(vault_root: Path, relative_path: str) -> Path:
     """Resolve ``relative_path`` under ``vault_root`` or raise 404/400.
 
@@ -381,6 +402,12 @@ async def find_candidate_files(
     # definition; we want alternatives.
     current = (doc.get("file_path") or "").replace("\\", "/")
     candidates = [c for c in candidates if c != current]
+    # Non-admins only see candidates they could relink to: files inside the
+    # document's own patient / uploader folders. The scan walks the whole
+    # vault, so unfiltered results leaked other patients' paths and slugs.
+    if current_user.get("role") != "admin":
+        prefixes = await _own_scope_prefixes(db, doc)
+        candidates = [c for c in candidates if any(c.startswith(p) for p in prefixes)]
     return {"candidates": candidates, "filename": raw_filename}
 
 
@@ -408,12 +435,29 @@ async def relink_document(
     config = get_config()
     vault_root = Path(config.vault.root_path)
     rel = body.vault_path.replace("\\", "/").lstrip("/")
+    if any(part == ".." for part in rel.split("/")):
+        raise HTTPException(status_code=400, detail="Invalid file path")
     target = _resolve_vault_file(vault_root, rel)
+
+    # Final path is recorded relative to the vault root (resolved, so the
+    # scope check below judges where the file really is).
+    new_rel = target.relative_to(vault_root.resolve()).as_posix()
+
+    # Write access on this document is not authority over the target file.
+    # Everything downstream trusts ``file_path`` (serve, rotate, rename,
+    # delete, reprocess), so a free choice of target was a cross-patient
+    # read / overwrite / delete primitive that even reached DB backups under
+    # the vault. Non-admins may only relink to files inside the document's
+    # own patient / uploader folders (the same bound replace-file uses).
+    if current_user.get("role") != "admin":
+        prefixes = await _own_scope_prefixes(db, doc)
+        if not any(new_rel.startswith(p) for p in prefixes):
+            raise HTTPException(
+                status_code=403, detail="Target file is outside this document's folders"
+            )
+
     if not target.is_file():
         raise HTTPException(status_code=404, detail="Target file not found")
-
-    # Final path is recorded relative to the vault root.
-    new_rel = str(target.relative_to(vault_root.resolve())).replace("\\", "/")
     new_size = target.stat().st_size
 
     await db.execute(
@@ -592,17 +636,7 @@ async def replace_document_file(
     # still referenced by another document. A failure here must not fail the
     # request — the swap already succeeded.
     if existing and existing != new_rel:
-        cursor = await db.execute(
-            "SELECT slug FROM patients WHERE id = ?", (doc.get("patient_id"),)
-        )
-        row = await cursor.fetchone()
-        own_slug = row[0] if row else None
-        uploader = doc.get("uploaded_by_user_id")
-        own_prefixes = []
-        if own_slug:
-            own_prefixes += [f"patients/{own_slug}/", f"inbox/{own_slug}/"]
-        if uploader is not None:
-            own_prefixes += [f"unclassified/user-{uploader}/", f"inbox/user-{uploader}/"]
+        own_prefixes = await _own_scope_prefixes(db, doc)
         in_own_scope = any(existing.startswith(p) for p in own_prefixes)
 
         cursor = await db.execute(

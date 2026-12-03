@@ -169,6 +169,7 @@ async def find_few_shot_examples(
     current_doc_id: int | None = None,
     facility_id: int | None = None,
     limit: int = 2,
+    allowed_patient_ids: set[int] | None = None,
 ) -> list[dict]:
     """Find similar documents to use as few-shot examples in the classification prompt.
 
@@ -179,7 +180,20 @@ async def find_few_shot_examples(
     4. FTS5 text similarity fallback
 
     Returns list of {ocr_snippet, extraction} dicts.
+
+    ``allowed_patient_ids`` (when not ``None``) limits examples to documents
+    of those patients: the snippets are other documents' OCR text and go into
+    the prompt sent to the LLM provider, so they must not come from charts
+    the uploader cannot see.
     """
+    if allowed_patient_ids is not None and not allowed_patient_ids:
+        return []
+    scope_ids = sorted(int(i) for i in allowed_patient_ids) if allowed_patient_ids else []
+    scope_sql = (
+        f" AND d.patient_id IN ({','.join('?' * len(scope_ids))})"
+        if allowed_patient_ids is not None
+        else ""
+    )
     # Try to detect facility from OCR text if not provided
     if not facility_id:
         facility_id = await _detect_facility_id(db, ocr_text)
@@ -196,10 +210,10 @@ async def find_few_shot_examples(
                FROM documents d
                JOIN extraction_corrections ec ON ec.document_id = d.id
                WHERE d.facility_id = ? AND d.status = 'done' AND d.raw_extraction IS NOT NULL
-                     AND d.id NOT IN ({})
+                     AND d.id NOT IN ({}){}
                ORDER BY d.updated_at DESC
-               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1"),
-            (facility_id, *seen_ids, limit - len(examples)),
+               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1", scope_sql),
+            (facility_id, *seen_ids, *scope_ids, limit - len(examples)),
         )
         for row in await cursor.fetchall():
             if row[0] in seen_ids:
@@ -230,10 +244,10 @@ async def find_few_shot_examples(
                FROM documents d
                JOIN extraction_corrections ec ON ec.document_id = d.id
                WHERE d.status = 'done' AND d.raw_extraction IS NOT NULL
-                     AND d.id NOT IN ({})
+                     AND d.id NOT IN ({}){}
                ORDER BY d.updated_at DESC
-               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1"),
-            (*seen_ids, limit - len(examples)),
+               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1", scope_sql),
+            (*seen_ids, *scope_ids, limit - len(examples)),
         )
         for row in await cursor.fetchall():
             if row[0] in seen_ids:
@@ -262,10 +276,10 @@ async def find_few_shot_examples(
             """SELECT d.id, SUBSTR(d.ocr_text, 1, 500) AS snippet, d.raw_extraction
                FROM documents d
                WHERE d.facility_id = ? AND d.status = 'done' AND d.raw_extraction IS NOT NULL
-                     AND d.id NOT IN ({})
+                     AND d.id NOT IN ({}){}
                ORDER BY d.updated_at DESC
-               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1"),
-            (facility_id, *seen_ids, limit - len(examples)),
+               LIMIT ?""".format(",".join("?" * len(seen_ids)) if seen_ids else "-1", scope_sql),
+            (facility_id, *seen_ids, *scope_ids, limit - len(examples)),
         )
         for row in await cursor.fetchall():
             if row[0] in seen_ids:
@@ -294,10 +308,10 @@ async def find_few_shot_examples(
                        FROM documents_fts fts
                        JOIN documents d ON d.id = fts.rowid
                        WHERE documents_fts MATCH ? AND d.status = 'done' AND d.raw_extraction IS NOT NULL
-                             {exclude_clause}
+                             {exclude_clause}{scope_sql}
                        ORDER BY bm25(documents_fts)
                        LIMIT ?""",
-                    (fts_query, *seen_ids, limit - len(examples)),
+                    (fts_query, *seen_ids, *scope_ids, limit - len(examples)),
                 )
                 for row in await cursor.fetchall():
                     if row[0] in seen_ids:

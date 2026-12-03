@@ -162,7 +162,7 @@ async def process_with_sections(
         _extract_type_specific,
     )
 
-    context = await build_extraction_context(db)
+    context = await build_extraction_context(db, doc_id)
 
     # Map section types to extraction doc_types (values must be in
     # extractor.VALID_DOC_TYPES). Section type strings are the page-level

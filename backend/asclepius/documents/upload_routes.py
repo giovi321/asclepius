@@ -17,6 +17,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from asclepius.auth.session import get_current_user
+from asclepius.authz import (
+    require_document_access,
+    require_event_on_patient,
+    require_patient_access,
+)
 from asclepius.config import get_config
 from asclepius.db.connection import get_db, open_db
 from asclepius.documents.service import compute_file_hash, get_document
@@ -172,7 +177,7 @@ def _extract_zip(
             if total_uncompressed > max_uncompressed:
                 raise HTTPException(
                     status_code=413,
-                    detail=(f"Zip uncompressed size exceeds " f"{max_uncompressed} bytes"),
+                    detail=(f"Zip uncompressed size exceeds {max_uncompressed} bytes"),
                 )
 
             # Build a safe destination preserving sub-folders but rejecting
@@ -288,6 +293,15 @@ def _extract_zip(
     return {"extracted": extracted, "dicom": dicom_count, "other": other_count}
 
 
+async def _document_by_hash(db: aiosqlite.Connection, file_hash: str) -> dict | None:
+    """Return the document row with ``file_hash`` (as ``get_document`` shape), or None."""
+    cursor = await db.execute("SELECT id FROM documents WHERE file_hash = ?", (file_hash,))
+    row = await cursor.fetchone()
+    if not row:
+        return None
+    return await get_document(db, int(row[0]))
+
+
 @router.post("/upload", status_code=201)
 async def upload_document(
     file: UploadFile = File(...),
@@ -305,19 +319,27 @@ async def upload_document(
     # human roster (``jane-doe/`` instead of ``user-1/``). When
     # there is no patient yet we keep ``user-{id}/`` so each user's
     # unclassified uploads stay isolated.
+    # Authorize before anything touches the disk. The patient check used to
+    # run after the file was already streamed into the target patient's
+    # inbox folder, so a caller without access could still drop files there.
+    # Filing a document into a chart is a write: owner/editor or admin.
+    if event_id is not None and patient_id is None:
+        raise HTTPException(status_code=400, detail="event_id requires patient_id")
     inbox_subfolder = f"user-{user_id}"
     if patient_id:
-        try:
-            async with open_db() as _db:
-                cursor = await _db.execute(
-                    "SELECT slug FROM patients WHERE id = ?",
-                    (patient_id,),
-                )
-                row = await cursor.fetchone()
-            if row and row[0]:
-                inbox_subfolder = safe_filename(row[0]) or inbox_subfolder
-        except Exception:
-            logger.warning("Failed to look up patient slug for inbox folder", exc_info=True)
+        async with open_db() as _db:
+            await require_patient_access(_db, patient_id, current_user, write=True)
+            if event_id is not None:
+                await require_event_on_patient(_db, event_id, patient_id)
+            cursor = await _db.execute(
+                "SELECT slug FROM patients WHERE id = ?",
+                (patient_id,),
+            )
+            row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Patient not found")
+        if row[0]:
+            inbox_subfolder = safe_filename(row[0]) or inbox_subfolder
     try:
         inbox = safe_vault_join(vault_root, f"inbox/{inbox_subfolder}")
     except UnsafePathError as exc:
@@ -379,17 +401,6 @@ async def upload_document(
             detail=f"Unsupported file type: {mime or 'unknown'}",
         )
 
-    # Verify patient access up-front — both single uploads and zip bundles
-    # need this before any pipeline-visible side effect.
-    if patient_id:
-        from asclepius.patients.service import check_patient_access
-
-        async with open_db() as db:
-            role = await check_patient_access(db, user_id, patient_id)
-        if not role:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=403, detail="No access to patient")
-
     # ── Zip-bundle branch ─────────────────────────────────────────────
     # DICOM exam zips contain many extension-less files (e.g. ``I1000000``)
     # plus DICOMDIR, JPEG previews and bookkeeping files. Extract all of
@@ -438,33 +449,35 @@ async def upload_document(
     file_hash = compute_file_hash(str(dest))
     file_size = os.path.getsize(str(dest))
     existing_doc = None
+    existing_visible = False
     try:
         async with open_db() as db:
-            cursor = await db.execute(
-                "SELECT id, original_filename, patient_id FROM documents WHERE file_hash = ?",
-                (file_hash,),
-            )
-            row = await cursor.fetchone()
-            if row:
-                existing_doc = {
-                    "id": int(row[0]),
-                    "original_filename": row[1],
-                    "patient_id": int(row[2]) if row[2] is not None else None,
-                }
+            existing_doc = await _document_by_hash(db, file_hash)
+            if existing_doc is not None:
+                try:
+                    await require_document_access(db, existing_doc, current_user)
+                    existing_visible = True
+                except HTTPException:
+                    existing_visible = False
     except Exception as e:
         logger.warning("Duplicate-hash lookup failed: %s", e)
 
     if existing_doc:
         # Drop the just-uploaded copy so the pipeline does not re-process it.
         dest.unlink(missing_ok=True)
-        return {
+        result = {
             "filename": dest.name,
             "status": "duplicate",
-            "existing_document_id": existing_doc["id"],
-            "existing_filename": existing_doc["original_filename"],
-            "existing_patient_id": existing_doc["patient_id"],
             "message": "This document is already in the system.",
         }
+        # Only point at the existing record when the caller may open it.
+        # Otherwise the id / filename / patient id of someone else's
+        # document would leak to anyone holding a copy of the file.
+        if existing_visible:
+            result["existing_document_id"] = existing_doc["id"]
+            result["existing_filename"] = existing_doc["original_filename"]
+            result["existing_patient_id"] = existing_doc["patient_id"]
+        return result
 
     # Optional patient/event hints for the pipeline.
     if patient_id:
@@ -486,7 +499,11 @@ async def upload_document(
                     event_id, uploaded_by_user_id, date_received, status)
                    VALUES (?, ?, ?, ?, ?, ?, ?, DATE('now'), 'pending')""",
                 (
-                    f"inbox/user-{user_id}/{dest.name}",
+                    # Record where the file really is. This used to be
+                    # ``inbox/user-{id}/...`` even when the file went to
+                    # ``inbox/<patient-slug>/``, leaving a row whose path
+                    # did not exist on disk.
+                    dest.resolve().relative_to(vault_root.resolve()).as_posix(),
                     dest.name,
                     file_hash,
                     file_size,

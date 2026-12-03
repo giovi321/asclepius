@@ -31,7 +31,8 @@ interface UploadResult {
   other?: number;
   // Returned when the uploaded file's SHA-256 matches a document already in
   // the database. The frontend uses these fields to link the user to the
-  // existing record instead of treating it as a fresh upload.
+  // existing record instead of treating it as a fresh upload. They are
+  // omitted when the caller has no access to the existing document.
   existing_document_id?: number;
   existing_filename?: string;
   existing_patient_id?: number | null;
@@ -141,13 +142,17 @@ export default function FileUpload({ onUploadComplete }: FileUploadProps) {
             headers: { "Content-Type": "multipart/form-data" },
           });
           const data = res.data as UploadResult;
-          if (data.status === "duplicate" && data.existing_document_id) {
+          if (data.status === "duplicate") {
             duplicateCount++;
-            duplicates.push({
-              file: file.name,
-              existingId: data.existing_document_id,
-              existingFilename: data.existing_filename,
-            });
+            // The server only names the existing record when the caller
+            // may open it; otherwise the duplicate is counted but not linked.
+            if (data.existing_document_id) {
+              duplicates.push({
+                file: file.name,
+                existingId: data.existing_document_id,
+                existingFilename: data.existing_filename,
+              });
+            }
             continue;
           }
           successCount++;

@@ -33,6 +33,7 @@ from asclepius.documents.service import (
 )
 from asclepius.pipeline.text_utils import strip_chandra_markup
 from asclepius.share import service as share_service
+from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS, project
 from asclepius.share.dependencies import get_share_session, session_tag
 from asclepius.share.rate_limit import translate_allowed, translate_headroom
 from asclepius.share.watermark import (
@@ -61,91 +62,6 @@ def _compact_for_doctor(text: str | None) -> str | None:
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-# Document columns the doctor share surface is allowed to return on the
-# detail endpoint. Mirrors the allow-list approach already used by
-# ``share_me`` for the document list. Deliberately excludes:
-#   - file_path / file_hash      (vault internals)
-#   - ocr_text / ocr_text_en     (full text would bypass the watermark)
-#   - insurance_* / cost_*       (patient billing / insurance PII)
-#   - tags / notes-adjacent meta the outside clinician has no need for
-#   - raw_extraction, llm_provider, ocr_engine, *_model (infra/internal)
-#   - patient_id / patient_slug / *_id FKs, uploaded_by_user_id, retry_*,
-#     process_at, error_message, status timestamps
-# ``notes`` IS included: it is admin-authored context attached to this
-# specific shared document and the doctor UI renders it.
-_DOCTOR_DOC_FIELDS = frozenset(
-    {
-        "id",
-        "doc_type",
-        "original_filename",
-        "event_date",
-        "issued_date",
-        "date_received",
-        "doctor_name",
-        "facility_name",
-        "specialty_display",
-        "specialty_canonical_display",
-        "summary_en",
-        "summary_original",
-        "notes",
-        "language_source",
-        "page_count",
-    }
-)
-
-
-# Child-table columns the doctor surface may return, per table. Same
-# allow-list contract as ``_DOCTOR_DOC_FIELDS``: clinical content only.
-# Internal keys (``patient_id``, ``document_id``, ``norm_*_id``), batch
-# identifiers (vaccination ``lot_number``) and any column added later stay
-# server-side unless named here.
-_DOCTOR_CHILD_FIELDS: dict[str, frozenset[str]] = {
-    "lab_results": frozenset(
-        {
-            "id",
-            "test_name_original",
-            "test_name_canonical",
-            "value",
-            "value_text",
-            "unit",
-            "reference_range_low",
-            "reference_range_high",
-            "is_abnormal",
-            "sample_type",
-            "panel_name",
-            "test_date",
-        }
-    ),
-    "medications": frozenset(
-        {
-            "id",
-            "brand_name",
-            "active_ingredient_original",
-            "medication_canonical_display",
-            "dosage",
-            "form",
-            "frequency",
-            "duration",
-            "quantity",
-            "prescribed_date",
-        }
-    ),
-    "vaccinations": frozenset(
-        {
-            "id",
-            "vaccine_name",
-            "manufacturer",
-            "dose_number",
-            "date_administered",
-        }
-    ),
-}
-
-
-def _project(rows: list[dict], fields: frozenset[str]) -> list[dict]:
-    return [{k: row[k] for k in fields if k in row} for row in rows]
 
 
 # ── Schemas ──────────────────────────────────────────────────────
@@ -286,7 +202,7 @@ async def share_document_detail(
     # medication, and vaccination tables, plus the watermarked PDF +
     # summary, are sufficient for an outside doctor's review.
     lab_results, medications, vaccinations = [
-        _project(await get_related_records(db, table, doc_id), _DOCTOR_CHILD_FIELDS[table])
+        project(await get_related_records(db, table, doc_id), DOCTOR_CHILD_FIELDS[table])
         for table in ("lab_results", "medications", "vaccinations")
     ]
     sections = await get_document_sections(db, doc_id)
@@ -355,7 +271,7 @@ async def share_document_detail(
     # uploader id and other internal columns — stays server-side. A
     # boolean ``has_file`` replaces the vault path so the UI can still
     # gate the translate / fetch affordances.
-    public_doc = {k: doc[k] for k in _DOCTOR_DOC_FIELDS if k in doc}
+    public_doc = {k: doc[k] for k in DOCTOR_DOC_FIELDS if k in doc}
     public_doc["has_file"] = _file_on_disk(doc.get("file_path"))
 
     return {

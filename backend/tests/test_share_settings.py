@@ -97,9 +97,7 @@ def _config() -> AppConfig:
     ]
     cfg.ocr.providers = [
         OcrProviderEntry(id="tess", type="tesseract", priority=1),
-        OcrProviderEntry(
-            id="ocr-share", type="llm_vision", priority=3, credential_id="cred-ocr"
-        ),
+        OcrProviderEntry(id="ocr-share", type="llm_vision", priority=3, credential_id="cred-ocr"),
         OcrProviderEntry(
             id="ocr-unused",
             type="google_vision",
@@ -341,9 +339,7 @@ async def test_reconcile_rebuilds_on_provider_set_and_settings_change(
     monkeypatch.setattr(ss, "_settings_mtime", lambda: mtime["v"])
 
     assert await ss.reconcile_share_settings(db_path, out_dir=out) is True
-    assert [p["id"] for p in yaml.safe_load(path.read_bytes())["llm"]["providers"]] == [
-        "llm-first"
-    ]
+    assert [p["id"] for p in yaml.safe_load(path.read_bytes())["llm"]["providers"]] == ["llm-first"]
     # Nothing changed: no render, no write.
     stamp = path.stat().st_mtime_ns
     assert await ss.reconcile_share_settings(db_path, out_dir=out) is False

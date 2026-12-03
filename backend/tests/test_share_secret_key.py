@@ -257,12 +257,10 @@ def test_pending_manual_otp_is_burned_after_share_key_change(share_app, monkeypa
 
         # A fresh code under the new key works.
         assert client.post(f"/api/share/{token}/request-otp", headers=CSRF).status_code == 204
-        new_code = client.get(
-            f"/api/shares/{share_id}/active-otp", cookies=_admin(seed)
-        ).json()["active_otp"]["code"]
-        res = client.post(
-            f"/api/share/{token}/verify-otp", json={"code": new_code}, headers=CSRF
-        )
+        new_code = client.get(f"/api/shares/{share_id}/active-otp", cookies=_admin(seed)).json()[
+            "active_otp"
+        ]["code"]
+        res = client.post(f"/api/share/{token}/verify-otp", json={"code": new_code}, headers=CSRF)
         assert res.status_code == 200, res.text
 
 

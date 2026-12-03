@@ -86,9 +86,9 @@ def _has_vision_key(config: AppConfig, entry) -> bool:
     return bool(cred.api_key) if cred is not None else bool(entry.llm_api_key)
 
 
-def select_providers(config: AppConfig, share_defaults: Iterable[ShareDefaults]) -> tuple[
-    list, list
-]:
+def select_providers(
+    config: AppConfig, share_defaults: Iterable[ShareDefaults]
+) -> tuple[list, list]:
     """OCR and LLM provider entries the share translate path can use.
 
     The ladder picks, per kind: the share's default, else the system

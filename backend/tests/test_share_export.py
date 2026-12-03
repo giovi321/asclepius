@@ -340,6 +340,52 @@ async def test_canaries_never_reach_the_export(core):
     assert meta["schema_version"] == str(share_export.EXPORT_SCHEMA_VERSION)
 
 
+async def test_share_connection_reaches_only_export_and_state(core):
+    """The connection every share route uses holds the state store and the
+    export: no core table is reachable through it, the export is read-only,
+    and every read-store answer for the shared document is canary-free."""
+    import json
+
+    from asclepius.share import read_store
+    from asclepius.share.state import open_share_db
+
+    await _build(core)
+    async with open_share_db() as db:
+        for table in (
+            "users",
+            "patients",
+            "document_shares",
+            "document_share_documents",
+            "document_share_otps",
+            "document_share_audit",
+            "encounters",
+            "custom_prompts",
+            "audit_log",
+            "imaging_studies",
+        ):
+            with pytest.raises(sqlite3.OperationalError):
+                await db.execute(f"SELECT * FROM {table}")
+        with pytest.raises(sqlite3.OperationalError):
+            await db.execute("DELETE FROM ex.shares")
+
+        s1, d1 = core["s1"], core["d1"]
+        answers = [
+            await read_store.get_share_by_id(db, s1),
+            await read_store.share_documents(db, s1),
+            await read_store.get_shared_document(db, s1, d1),
+            [await read_store.get_child_rows(db, t, d1) for t in share_export.CHILD_TABLES],
+            await read_store.get_sections(db, d1),
+            await read_store.get_links(db, d1),
+            await read_store.get_translation_prompt(db),
+        ]
+        for other in (core["d2"], core["d3"]):
+            assert await read_store.get_shared_document(db, s1, other) is None
+            assert await read_store.get_document_for_translate(db, other) is None
+    blob = json.dumps(answers, default=str)
+    for key, canary in CANARIES.items():
+        assert canary not in blob, key
+
+
 async def test_email_share_exports_recipient_contact(core):
     conn = sqlite3.connect(core["db_path"])
     try:

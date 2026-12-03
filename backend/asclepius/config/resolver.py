@@ -11,7 +11,8 @@ from pathlib import Path
 import yaml
 
 from .models import (
-    DEFAULT_SECRET_PLACEHOLDER,
+    KNOWN_SECRET_PLACEHOLDERS,
+    SECRET_PLACEHOLDER_MARKERS,
     AppConfig,
     CredentialEntry,
     LlmProviderEntry,
@@ -448,6 +449,11 @@ def load_config() -> AppConfig:
             config.backup.directory = f"{vault_path}/backups"
     if db_path := os.environ.get("ASCLEPIUS_DB_PATH"):
         config.database.path = db_path
+    if proxy_count := os.environ.get("ASCLEPIUS_TRUSTED_PROXY_COUNT"):
+        try:
+            config.server.trusted_proxy_count = max(0, int(proxy_count))
+        except ValueError:
+            logger.warning("Ignoring non-integer ASCLEPIUS_TRUSTED_PROXY_COUNT=%r", proxy_count)
     if ollama_url := os.environ.get("ASCLEPIUS_OLLAMA_URL"):
         _apply_env_ollama_url(config, ollama_url)
     if api_key := os.environ.get("ASCLEPIUS_ANTHROPIC_API_KEY"):
@@ -570,6 +576,14 @@ def get_active_ocr_provider_config(config: AppConfig, priority: int = 1) -> OcrP
     return None
 
 
+def _is_placeholder_secret(value: str) -> bool:
+    """True for a secret key copied from the repo's examples."""
+    lowered = (value or "").strip().lower()
+    if lowered in {p.lower() for p in KNOWN_SECRET_PLACEHOLDERS}:
+        return True
+    return any(marker in lowered for marker in SECRET_PLACEHOLDER_MARKERS)
+
+
 def _validate_production_config(config: AppConfig) -> None:
     """Refuse to run in production with insecure defaults.
 
@@ -583,7 +597,7 @@ def _validate_production_config(config: AppConfig) -> None:
     is_prod = config.server.environment.lower() == "production"
     problems: list[str] = []
 
-    if config.auth.secret_key == DEFAULT_SECRET_PLACEHOLDER:
+    if _is_placeholder_secret(config.auth.secret_key):
         problems.append(
             "ASCLEPIUS_SECRET_KEY is still the placeholder; generate one with "
             '`python -c "import secrets; print(secrets.token_urlsafe(48))"`.'

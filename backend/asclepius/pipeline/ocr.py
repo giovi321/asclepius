@@ -1,5 +1,6 @@
 """OCR processing with Tesseract and optional cloud fallback."""
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -15,7 +16,9 @@ from asclepius.pipeline.vision_io import (
     MAX_IMAGE_BYTES as MAX_IMAGE_BYTES,  # re-export for callers/tests
 )
 from asclepius.pipeline.vision_io import (
+    MAX_RENDER_PIXELS,
     call_vision,
+    capped_dpi,
     compress_image_for_vision,
     render_page_for_vision,
     resolve_vision_gate_key,
@@ -30,6 +33,80 @@ logger = logging.getLogger(__name__)
 # re-exported for callers/tests that read it via this module.
 _compress_image_for_vision = compress_image_for_vision
 _render_page_for_vision = render_page_for_vision
+
+OCR_DPI = 300
+
+
+# ── CPU-bound helpers ─────────────────────────────────────────────
+#
+# Rasterising, Tesseract and PDF text extraction are synchronous and can
+# take seconds per page. Callers run them through ``asyncio.to_thread`` so
+# the event loop (API requests, share surface) keeps serving meanwhile.
+# A fitz document is only ever touched by one thread at a time: each call
+# is awaited before the next one starts.
+
+
+def _page_limit(config: AppConfig, total_pages: int, name: str) -> int:
+    """Number of pages to process, capped at ``pipeline.max_ocr_pages``."""
+    cap = max(1, int(getattr(config.pipeline, "max_ocr_pages", 500) or 500))
+    if total_pages > cap:
+        logger.warning(
+            "%s has %d pages; only the first %d are processed (pipeline.max_ocr_pages)",
+            name,
+            total_pages,
+            cap,
+        )
+        return cap
+    return total_pages
+
+
+def _render_page_image(page, dpi: int = OCR_DPI) -> Image.Image:
+    pix = page.get_pixmap(dpi=capped_dpi(page, dpi))
+    return Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+
+def _tesseract_page(page, language: str) -> str:
+    return pytesseract.image_to_string(_render_page_image(page), lang=language)
+
+
+def _tesseract_page_with_confidence(page, language: str) -> tuple[str, list[int]]:
+    img = _render_page_image(page)
+    ocr_data = pytesseract.image_to_data(img, lang=language, output_type=pytesseract.Output.DICT)
+    text = pytesseract.image_to_string(img, lang=language)
+    confidences = [int(c) for c in ocr_data["conf"] if str(c).isdigit() and int(c) > 0]
+    return text, confidences
+
+
+def _embedded_page_texts(path: Path, max_pages: int | None = None) -> list[str]:
+    doc = fitz.open(str(path))
+    try:
+        n = len(doc) if max_pages is None else min(len(doc), max_pages)
+        return [doc.load_page(i).get_text() for i in range(n)]
+    finally:
+        doc.close()
+
+
+def _open_capped_image(path: Path) -> Image.Image:
+    """Open an image, shrunk to at most ``MAX_RENDER_PIXELS``.
+
+    PIL refuses decompression bombs above twice its own limit; between
+    the two this keeps Tesseract's input bounded.
+    """
+    img = Image.open(str(path))
+    if img.width * img.height > MAX_RENDER_PIXELS:
+        scale = (MAX_RENDER_PIXELS / (img.width * img.height)) ** 0.5
+        target = (max(1, int(img.width * scale)), max(1, int(img.height * scale)))
+        img.draft("RGB", target)  # JPEG only: decode at reduced size
+        img.thumbnail(target)
+    return img
+
+
+def _tesseract_image(path: Path, language: str) -> tuple[str, list[int]]:
+    img = _open_capped_image(path)
+    ocr_data = pytesseract.image_to_data(img, lang=language, output_type=pytesseract.Output.DICT)
+    text = pytesseract.image_to_string(img, lang=language)
+    confidences = [int(c) for c in ocr_data["conf"] if str(c).isdigit() and int(c) > 0]
+    return text, confidences
 
 
 def _resolve_vision_gate_key(
@@ -167,29 +244,23 @@ async def extract_text_per_page(file_path: str, config: AppConfig) -> list[str]:
     if config.ocr.engine == "llm_vision":
         doc = fitz.open(str(path))
         pages = []
-        for page_idx, page in enumerate(doc):
-            b64_image = _render_page_for_vision(page)
-            page_text = await _llm_vision_page_with_retry(
-                b64_image,
-                config,
-                config.ocr.llm_vision_model,
-            )
-            pages.append(page_text)
-        doc.close()
+        try:
+            for page_idx in range(_page_limit(config, len(doc), path.name)):
+                page = doc.load_page(page_idx)
+                b64_image = await asyncio.to_thread(_render_page_for_vision, page)
+                page_text = await _llm_vision_page_with_retry(
+                    b64_image,
+                    config,
+                    config.ocr.llm_vision_model,
+                )
+                pages.append(page_text)
+        finally:
+            doc.close()
         return pages
 
     # Try embedded text first, per page
-    doc = fitz.open(str(path))
-    pages = []
-    has_embedded = False
-
-    for page in doc:
-        text = page.get_text()
-        pages.append(text)
-        if text.strip():
-            has_embedded = True
-
-    doc.close()
+    pages = await asyncio.to_thread(_embedded_page_texts, path)
+    has_embedded = any(p.strip() for p in pages)
 
     if has_embedded and any(len(p.strip()) > 20 for p in pages):
         return pages
@@ -197,14 +268,12 @@ async def extract_text_per_page(file_path: str, config: AppConfig) -> list[str]:
     # Fall back to Tesseract OCR per page
     doc = fitz.open(str(path))
     ocr_pages = []
-
-    for page in doc:
-        pix = page.get_pixmap(dpi=300)
-        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-        page_text = pytesseract.image_to_string(img, lang=config.ocr.language)
-        ocr_pages.append(page_text)
-
-    doc.close()
+    try:
+        for page_idx in range(_page_limit(config, len(doc), path.name)):
+            page = doc.load_page(page_idx)
+            ocr_pages.append(await asyncio.to_thread(_tesseract_page, page, config.ocr.language))
+    finally:
+        doc.close()
     return ocr_pages
 
 
@@ -255,11 +324,12 @@ async def extract_text_for_pages(
         if not in_range:
             return {}
 
+        in_range = in_range[: _page_limit(config, len(in_range), path.name)]
         if provider is not None and provider.type == "llm_vision":
             vision_model = provider.llm_model or config.ocr.llm_vision_model
             for page_num in in_range:
                 page = doc.load_page(page_num - 1)
-                b64_image = _render_page_for_vision(page)
+                b64_image = await asyncio.to_thread(_render_page_for_vision, page)
                 page_text = await _llm_vision_page_with_retry(
                     b64_image, config, vision_model, provider_entry=provider
                 )
@@ -271,18 +341,14 @@ async def extract_text_for_pages(
             language = (provider.language if provider else None) or config.ocr.language
             for page_num in in_range:
                 page = doc.load_page(page_num - 1)
-                pix = page.get_pixmap(dpi=300)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                page_text = pytesseract.image_to_string(img, lang=language)
+                page_text = await asyncio.to_thread(_tesseract_page, page, language)
                 out[page_num] = page_text or ""
         else:
             # Default: local Tesseract.
             language = (provider.language if provider else None) or config.ocr.language
             for page_num in in_range:
                 page = doc.load_page(page_num - 1)
-                pix = page.get_pixmap(dpi=300)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                page_text = pytesseract.image_to_string(img, lang=language)
+                page_text = await asyncio.to_thread(_tesseract_page, page, language)
                 out[page_num] = page_text or ""
     finally:
         doc.close()
@@ -356,17 +422,12 @@ async def _extract_from_pdf(
     confidence_threshold = (
         provider_entry.confidence_threshold if provider_entry else None
     ) or config.ocr.confidence_threshold
-    doc = fitz.open(str(path))
-    text_parts = []
-    has_text = False
-
-    for page in doc:
-        text = page.get_text()
-        if text.strip():
-            text_parts.append(text)
-            has_text = True
-
-    doc.close()
+    text_parts = [
+        t
+        for t in await asyncio.to_thread(_embedded_page_texts, path, config.pipeline.max_ocr_pages)
+        if t.strip()
+    ]
+    has_text = bool(text_parts)
 
     if has_text:
         full_text = "\n\n".join(text_parts)
@@ -376,36 +437,30 @@ async def _extract_from_pdf(
 
     # Fall back to OCR — render pages as images
     doc = fitz.open(str(path))
-    total_pages = len(doc)
     ocr_parts = []
     total_confidence = 0.0
     page_count = 0
 
     from asclepius.pipeline.processor import pipeline_status
 
-    pipeline_status["processing_pages"] = total_pages
+    try:
+        total_pages = _page_limit(config, len(doc), path.name)
+        pipeline_status["processing_pages"] = total_pages
 
-    for page_idx, page in enumerate(doc):
-        pipeline_status["processing_page_current"] = page_idx + 1
+        for page_idx in range(total_pages):
+            pipeline_status["processing_page_current"] = page_idx + 1
+            page = doc.load_page(page_idx)
+            page_text, confidences = await asyncio.to_thread(
+                _tesseract_page_with_confidence, page, ocr_language
+            )
+            ocr_parts.append(page_text)
 
-        pix = page.get_pixmap(dpi=300)
-        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-
-        # Get OCR data with confidence
-        ocr_data = pytesseract.image_to_data(
-            img, lang=ocr_language, output_type=pytesseract.Output.DICT
-        )
-
-        page_text = pytesseract.image_to_string(img, lang=ocr_language)
-        ocr_parts.append(page_text)
-
-        # Calculate average confidence
-        confidences = [int(c) for c in ocr_data["conf"] if str(c).isdigit() and int(c) > 0]
-        if confidences:
-            total_confidence += sum(confidences) / len(confidences)
-            page_count += 1
-
-    doc.close()
+            # Calculate average confidence
+            if confidences:
+                total_confidence += sum(confidences) / len(confidences)
+                page_count += 1
+    finally:
+        doc.close()
 
     full_text = "\n\n".join(ocr_parts)
     avg_confidence = (total_confidence / page_count / 100.0) if page_count > 0 else 0.0
@@ -423,14 +478,7 @@ async def _extract_from_image(
 ) -> tuple[str, float, str]:
     """Extract text from an image file."""
     ocr_language = (provider_entry.language if provider_entry else None) or config.ocr.language
-    img = Image.open(str(path))
-
-    ocr_data = pytesseract.image_to_data(
-        img, lang=ocr_language, output_type=pytesseract.Output.DICT
-    )
-    text = pytesseract.image_to_string(img, lang=ocr_language)
-
-    confidences = [int(c) for c in ocr_data["conf"] if str(c).isdigit() and int(c) > 0]
+    text, confidences = await asyncio.to_thread(_tesseract_image, path, ocr_language)
     avg_confidence = (sum(confidences) / len(confidences) / 100.0) if confidences else 0.0
 
     return text, avg_confidence, "tesseract"
@@ -458,27 +506,31 @@ async def _extract_llm_vision(
 
     if ext == ".pdf":
         doc = fitz.open(str(path))
-        total_pages = len(doc)
-        pipeline_status["processing_pages"] = total_pages
         text_parts = []
+        try:
+            total_pages = _page_limit(config, len(doc), path.name)
+            pipeline_status["processing_pages"] = total_pages
 
-        for page_idx, page in enumerate(doc):
-            pipeline_status["processing_page_current"] = page_idx + 1
-            logger.info("LLM vision OCR: page %d/%d of %s", page_idx + 1, total_pages, path.name)
-
-            b64_image = _render_page_for_vision(page)
-            page_text = await _llm_vision_page_with_retry(
-                b64_image, config, vision_model, provider_entry=provider_entry
-            )
-            text_parts.append(page_text)
-
-        doc.close()
+            for page_idx in range(total_pages):
+                pipeline_status["processing_page_current"] = page_idx + 1
+                logger.info(
+                    "LLM vision OCR: page %d/%d of %s", page_idx + 1, total_pages, path.name
+                )
+                page = doc.load_page(page_idx)
+                b64_image = await asyncio.to_thread(_render_page_for_vision, page)
+                page_text = await _llm_vision_page_with_retry(
+                    b64_image, config, vision_model, provider_entry=provider_entry
+                )
+                text_parts.append(page_text)
+        finally:
+            doc.close()
         full_text = "\n\n".join(text_parts)
         return full_text, 0.95, "llm_vision"
 
     elif ext in {".png", ".jpg", ".jpeg", ".tiff", ".tif"}:
-        img = Image.open(str(path))
-        b64_image = _compress_image_for_vision(img)
+        b64_image = await asyncio.to_thread(
+            lambda: _compress_image_for_vision(_open_capped_image(path))
+        )
 
         text = await _llm_vision_page_with_retry(
             b64_image, config, vision_model, provider_entry=provider_entry

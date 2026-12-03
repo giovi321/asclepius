@@ -10,10 +10,11 @@ Access control stays via ``_study_with_access`` /
 ``asclepius.authz.require_patient_access``.
 """
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 import aiosqlite
@@ -166,84 +167,103 @@ async def get_frame(
             media_type="application/dicom",
         )
 
-    # Convert DICOM to PNG for browser display
+    # Convert DICOM to PNG for browser display. Decoding and resampling are
+    # CPU-bound, so they run in a worker thread instead of the event loop.
     try:
-        from PIL import Image as PILImage
-        import numpy as np
-        import io
-
-        ds = pydicom.dcmread(str(frame_path))
-        pixel_array = ds.pixel_array.astype(float)
-
-        # Apply Modality LUT (RescaleSlope/RescaleIntercept) before windowing.
-        # CT data is mandatory (Hounsfield Units); some MR vendors set them too.
-        slope = float(getattr(ds, "RescaleSlope", 1) or 1)
-        intercept = float(getattr(ds, "RescaleIntercept", 0) or 0)
-        if slope != 1 or intercept != 0:
-            pixel_array = pixel_array * slope + intercept
-
-        # Decide window-level. Caller can supply ``wc`` and/or ``ww``; the
-        # missing axis falls back to the DICOM file's own VOI tag, so a
-        # single slider move still applies (previously both had to be sent
-        # together for the override to win).
-        file_wc: float | None = None
-        file_ww: float | None = None
-        if hasattr(ds, "WindowCenter") and hasattr(ds, "WindowWidth"):
-            file_wc = (
-                float(ds.WindowCenter)
-                if not isinstance(ds.WindowCenter, pydicom.multival.MultiValue)
-                else float(ds.WindowCenter[0])
-            )
-            file_ww = (
-                float(ds.WindowWidth)
-                if not isinstance(ds.WindowWidth, pydicom.multival.MultiValue)
-                else float(ds.WindowWidth[0])
-            )
-
-        wc_val = wc if wc is not None else file_wc
-        ww_val = ww if ww is not None else file_ww
-
-        if wc_val is not None and ww_val is not None and ww_val > 0:
-            # Map the user-chosen [wc-ww/2, wc+ww/2] window to [0, 255] —
-            # everything below the window clamps to black, above to white.
-            img_min = wc_val - ww_val / 2
-            img_max = wc_val + ww_val / 2
-            pixel_array = np.clip(pixel_array, img_min, img_max)
-            pixel_array = (pixel_array - img_min) / (img_max - img_min) * 255
-        else:
-            # No window info — fall back to a min-max stretch so blank-tag
-            # files still render with reasonable contrast.
-            if pixel_array.max() != pixel_array.min():
-                pixel_array = (
-                    (pixel_array - pixel_array.min())
-                    / (pixel_array.max() - pixel_array.min())
-                    * 255
-                )
-
-        pixel_array = pixel_array.astype(np.uint8)
-        if invert:
-            # Invert intensity post-windowing — mirrors the standard DICOM
-            # viewer "invert" toggle. Cheap on a uint8 array.
-            pixel_array = 255 - pixel_array
-
-        img = PILImage.fromarray(pixel_array)
-        if upscale > 1:
-            new_size = (img.width * upscale, img.height * upscale)
-            img = img.resize(new_size, resample=PILImage.BICUBIC)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        buf.seek(0)
-
-        from fastapi.responses import StreamingResponse
-
-        return StreamingResponse(buf, media_type="image/png")
-
+        png = await asyncio.to_thread(_render_frame_png, frame_path, wc, ww, invert, upscale)
     except Exception:
+        png = None
+    if png is None:
         # Fallback: serve raw DICOM
         return FileResponse(
             path=str(frame_path),
             media_type="application/dicom",
         )
+    return Response(content=png, media_type="image/png")
+
+
+# A frame whose decoded pixel data would exceed this is not rendered to PNG
+# (the raw DICOM is served instead); the upscaled output is capped too.
+MAX_DICOM_PIXELS = 64_000_000
+MAX_FRAME_OUTPUT_PIXELS = 64_000_000
+
+
+def _render_frame_png(
+    frame_path, wc: float | None, ww: float | None, invert: bool, upscale: int
+) -> bytes | None:
+    """Window a DICOM frame and encode it as PNG, or ``None`` if too large."""
+    import io
+
+    import numpy as np
+    from PIL import Image as PILImage
+
+    ds = pydicom.dcmread(str(frame_path))
+    rows = int(getattr(ds, "Rows", 0) or 0)
+    cols = int(getattr(ds, "Columns", 0) or 0)
+    n_frames = int(getattr(ds, "NumberOfFrames", 1) or 1)
+    if rows <= 0 or cols <= 0 or rows * cols * max(n_frames, 1) > MAX_DICOM_PIXELS:
+        return None
+    pixel_array = ds.pixel_array.astype(float)
+
+    # Apply Modality LUT (RescaleSlope/RescaleIntercept) before windowing.
+    # CT data is mandatory (Hounsfield Units); some MR vendors set them too.
+    slope = float(getattr(ds, "RescaleSlope", 1) or 1)
+    intercept = float(getattr(ds, "RescaleIntercept", 0) or 0)
+    if slope != 1 or intercept != 0:
+        pixel_array = pixel_array * slope + intercept
+
+    # Decide window-level. Caller can supply ``wc`` and/or ``ww``; the
+    # missing axis falls back to the DICOM file's own VOI tag, so a
+    # single slider move still applies (previously both had to be sent
+    # together for the override to win).
+    file_wc: float | None = None
+    file_ww: float | None = None
+    if hasattr(ds, "WindowCenter") and hasattr(ds, "WindowWidth"):
+        file_wc = (
+            float(ds.WindowCenter)
+            if not isinstance(ds.WindowCenter, pydicom.multival.MultiValue)
+            else float(ds.WindowCenter[0])
+        )
+        file_ww = (
+            float(ds.WindowWidth)
+            if not isinstance(ds.WindowWidth, pydicom.multival.MultiValue)
+            else float(ds.WindowWidth[0])
+        )
+
+    wc_val = wc if wc is not None else file_wc
+    ww_val = ww if ww is not None else file_ww
+
+    if wc_val is not None and ww_val is not None and ww_val > 0:
+        # Map the user-chosen [wc-ww/2, wc+ww/2] window to [0, 255] —
+        # everything below the window clamps to black, above to white.
+        img_min = wc_val - ww_val / 2
+        img_max = wc_val + ww_val / 2
+        pixel_array = np.clip(pixel_array, img_min, img_max)
+        pixel_array = (pixel_array - img_min) / (img_max - img_min) * 255
+    else:
+        # No window info — fall back to a min-max stretch so blank-tag
+        # files still render with reasonable contrast.
+        if pixel_array.max() != pixel_array.min():
+            pixel_array = (
+                (pixel_array - pixel_array.min()) / (pixel_array.max() - pixel_array.min()) * 255
+            )
+
+    pixel_array = pixel_array.astype(np.uint8)
+    if invert:
+        # Invert intensity post-windowing — mirrors the standard DICOM
+        # viewer "invert" toggle. Cheap on a uint8 array.
+        pixel_array = 255 - pixel_array
+
+    img = PILImage.fromarray(pixel_array)
+    # Largest upscale factor (<= requested) whose output stays under the cap.
+    while upscale > 1 and img.width * img.height * upscale * upscale > MAX_FRAME_OUTPUT_PIXELS:
+        upscale -= 1
+    if upscale > 1:
+        new_size = (img.width * upscale, img.height * upscale)
+        img = img.resize(new_size, resample=PILImage.BICUBIC)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 @router.get("/{study_id}/series/{series_id}/frame/{index}/metadata")

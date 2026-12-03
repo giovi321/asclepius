@@ -117,6 +117,7 @@ pipeline:
   retry_interval_seconds: 300        # Wait before retrying failed extractions
   max_retries: 3                     # Max retry attempts for failed documents
   default_flow: "ocr_llm"            # "ocr_llm" or "vision_llm", which path new uploads use
+  max_ocr_pages: 500                 # Pages per document OCR'd / sent to a vision model; the rest are skipped
 
 # SMTP transport (used by the doctor-share email-OTP flow)
 smtp:
@@ -293,5 +294,8 @@ These environment variables override `settings.yaml` values:
 | `ASCLEPIUS_MODE` | Run mode: `core` (full app, default) or `share` (public doctor-share surface only — mounts `/api/share/*` and `/share/...` SPA pages, returns 404 for everything else; see [Doctor shares → Publishing the share surface](../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet)) |
 | `ASCLEPIUS_SHARE_PUBLIC_URL` | `share.public_base_url` — pin every generated share link to this origin (e.g. `https://med.example.com`). Required for split-host deployments; leave empty when admin and doctor share one hostname. |
 | `ASCLEPIUS_SMTP_PASSWORD` | `smtp.password` — inject the SMTP password without writing it to `settings.yaml`. When both are set, the env var wins on every restart. Recommended for container deployments where credentials are managed by an external secrets store. |
-| `FORWARDED_ALLOW_IPS` | uvicorn trust list for `X-Forwarded-*` headers (`*` = any). Override to your reverse-proxy IP for stricter defaults. |
+| `FORWARDED_ALLOW_IPS` | uvicorn trust list for `X-Forwarded-*` headers (`*` = any). Needed so `X-Forwarded-Proto` from your proxy reaches the app; narrow it to your reverse-proxy IP when you know it. The client IP is not taken from this list, see `ASCLEPIUS_TRUSTED_PROXY_COUNT`. |
+| `ASCLEPIUS_TRUSTED_PROXY_COUNT` | `server.trusted_proxy_count` (default `1`): number of reverse proxies that append to `X-Forwarded-For`. The client IP for login rate limiting and the audit log is that many entries from the right; client-supplied entries further left are ignored. `0` uses the TCP peer (then also unset `FORWARDED_ALLOW_IPS=*`). |
+| `ASCLEPIUS_SETUP_TOKEN` | Token the first-launch wizard asks for. Unset: a random one is printed to the `asclepius-core` log at startup while the database has no users. Ignored once a user exists. |
+| `ASCLEPIUS_HOST_IP` | Host interface both compose services publish on (default `127.0.0.1`). Set it to the LAN IP your reverse proxy reaches. |
 | `TZ` | Container timezone (default: `Europe/Zurich`) |

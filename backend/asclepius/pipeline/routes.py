@@ -3,10 +3,13 @@
 import asyncio
 import logging
 
+import aiosqlite
 from fastapi import APIRouter, Depends, Request
 
 from asclepius.auth.session import get_current_user, require_role
+from asclepius.authz import accessible_patient_ids
 from asclepius.config import get_config
+from asclepius.db.connection import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +17,11 @@ router = APIRouter()
 
 
 @router.get("/status")
-async def get_pipeline_status(request: Request, current_user: dict = Depends(get_current_user)):
+async def get_pipeline_status(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: aiosqlite.Connection = Depends(get_db),
+):
     from asclepius.pipeline.processor import pipeline_status as status
     from asclepius.llm.gate import snapshot as gate_snapshot
     from asclepius.config import get_config
@@ -62,6 +69,10 @@ async def get_pipeline_status(request: Request, current_user: dict = Depends(get
             new_queued.append(entry)
         enriched["queued_jobs"] = new_queued
 
+    allowed = await accessible_patient_ids(db, current_user["id"])
+    if allowed is not None:
+        enriched = await _redact_status_for(db, enriched, allowed)
+
     return {
         **enriched,
         "watcher_active": watcher_active,
@@ -70,6 +81,55 @@ async def get_pipeline_status(request: Request, current_user: dict = Depends(get
         "auto_stop_reason": getattr(app_state, "pipeline_auto_stop_reason", ""),
         "llm_queues": queues,
     }
+
+
+async def _redact_status_for(db: aiosqlite.Connection, status: dict, allowed: set[int]) -> dict:
+    """Strip file names a non-admin may not see from the status payload.
+
+    Filenames of jobs on documents of accessible patients stay (the
+    document page shows its own job); every other name is blanked. Counts
+    and stage progress are kept so the global activity strip still works.
+    """
+    out = dict(status)
+    doc_ids = set()
+    jobs = [out.get("current_job")] + list(out.get("queued_jobs") or [])
+    for job in jobs:
+        if isinstance(job, dict) and isinstance(job.get("doc_id"), int):
+            doc_ids.add(job["doc_id"])
+    if out.get("processing_doc_id") is not None:
+        doc_ids.add(out["processing_doc_id"])
+    visible: set[int] = set()
+    if doc_ids and allowed:
+        ids = sorted(doc_ids)
+        cur = await db.execute(
+            f"SELECT id, patient_id FROM documents WHERE id IN ({','.join('?' * len(ids))})",
+            ids,
+        )
+        visible = {r[0] for r in await cur.fetchall() if r[1] in allowed}
+
+    def redact_job(job):
+        if not isinstance(job, dict) or job.get("doc_id") in visible:
+            return job
+        job = dict(job)
+        for key in ("filename", "label"):
+            if key in job:
+                job[key] = None
+        return job
+
+    out["current_job"] = redact_job(out.get("current_job"))
+    out["queued_jobs"] = [redact_job(j) for j in out.get("queued_jobs") or []]
+    if out.get("processing_doc_id") not in visible:
+        out["processing"] = None
+    out["last_processed"] = None
+    out["queued_files"] = [
+        {**f, "filename": None} if isinstance(f, dict) else None
+        for f in out.get("queued_files") or []
+    ]
+    out["recent_errors"] = [
+        {**e, "file": None, "error": None} if isinstance(e, dict) else None
+        for e in out.get("recent_errors") or []
+    ]
+    return out
 
 
 def _provider_display_names(config, providers: dict) -> dict:

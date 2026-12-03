@@ -7,7 +7,11 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     display_name TEXT,
     role TEXT NOT NULL DEFAULT 'editor',  -- 'admin', 'editor', 'viewer'
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    -- Stable SSO identity (OIDC ``iss`` + ``sub``). NULL until the first
+    -- OIDC login; unique index created in db/init.py.
+    oidc_issuer TEXT,
+    oidc_sub TEXT
 );
 
 CREATE TABLE IF NOT EXISTS patients (

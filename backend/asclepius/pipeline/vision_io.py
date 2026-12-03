@@ -73,11 +73,29 @@ def _align_to_patch_grid(img: Image.Image) -> Image.Image:
     return img.crop((0, 0, w, h))
 
 
+# Largest raster a PDF page is rendered to, in pixels (an A4 page at 300
+# dpi is about 8.7 MP). A crafted page with a huge media box would
+# otherwise be rasterised at full resolution and exhaust memory.
+MAX_RENDER_PIXELS = 40_000_000
+
+
+def capped_dpi(page, dpi: int, clip=None) -> int:
+    """``dpi`` lowered so ``page`` (or its ``clip`` rectangle) renders to at
+    most ``MAX_RENDER_PIXELS``."""
+    rect = clip if clip is not None else page.rect
+    width_px = max(float(rect.width), 1.0) * dpi / 72.0
+    height_px = max(float(rect.height), 1.0) * dpi / 72.0
+    pixels = width_px * height_px
+    if pixels <= MAX_RENDER_PIXELS:
+        return dpi
+    return max(1, int(dpi * (MAX_RENDER_PIXELS / pixels) ** 0.5))
+
+
 def render_page_for_vision(page) -> str:
     """Render a PDF page to a base64 JPEG sized to satisfy both the byte and
     pixel budgets enforced in ``compress_image_for_vision``.
     """
-    pix = page.get_pixmap(dpi=150)
+    pix = page.get_pixmap(dpi=capped_dpi(page, 150))
     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
     return compress_image_for_vision(img)
 

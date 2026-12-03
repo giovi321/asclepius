@@ -19,8 +19,67 @@ from asclepius.config import (
     resolve_credential,
 )
 from asclepius.config.resolver import _new_credential_id
+from asclepius.util.net import (
+    UnsafeUrlError,
+    assert_url_resolves_safely,
+    same_url,
+    validate_outbound_url,
+)
 
 router = APIRouter()
+
+# Which URL each stored secret is sent to. A stored secret is only kept
+# (blank-means-unchanged) while that URL stays the same; changing the URL
+# requires typing the secret again, so a saved key can never be redirected
+# to a new host without knowing it.
+_LLM_SECRET_URLS = {"api_key": "base_url"}
+_OCR_SECRET_URLS = {"remote_api_key": "remote_url", "llm_api_key": "llm_base_url"}
+_OCR_URL_FIELDS = ("remote_url", "llm_base_url")
+
+# Fields a non-admin needs to pick a provider in the reprocess / translate
+# menus. Base URLs, credential links and key flags stay admin-only.
+_PUBLIC_PROVIDER_FIELDS = ("id", "name", "type", "model", "enabled", "llm_provider", "llm_model")
+
+
+def _is_admin(user: dict) -> bool:
+    return user.get("role") == "admin"
+
+
+def _public_provider_view(entry: dict) -> dict:
+    return {k: entry[k] for k in _PUBLIC_PROVIDER_FIELDS if k in entry}
+
+
+def _check_urls(raw: dict, fields) -> None:
+    for field in fields:
+        try:
+            validate_outbound_url(raw.get(field), field=field)
+        except UnsafeUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _carry_secrets(raw: dict, existing, secret_urls: dict[str, str], label: str) -> None:
+    """Fill blank secrets from ``existing`` when their URL is unchanged.
+
+    Raises 400 when a stored secret exists, the request leaves it blank and
+    its URL changed.
+    """
+    if existing is None:
+        return
+    for secret_field, url_field in secret_urls.items():
+        if raw.get(secret_field):
+            continue
+        stored = getattr(existing, secret_field, "") or ""
+        if not stored:
+            continue
+        if not same_url(raw.get(url_field), getattr(existing, url_field, "")):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{label}: re-enter the {secret_field} when changing {url_field}; "
+                    "a saved key is not sent to a new address"
+                ),
+            )
+        raw[secret_field] = stored
 
 
 # ── Metadata-only connectivity probes ────────────────────────────
@@ -172,16 +231,15 @@ async def _probe_metadata(
         return {"ok": False, "error": f"Unknown provider type: {eff_type}"}
 
     except httpx.HTTPStatusError as e:
-        body = ""
-        try:
-            body = e.response.text[:300]
-        except Exception:
-            pass
-        return {"ok": False, "error": f"HTTP {e.response.status_code}: {body or str(e)}"}
+        # Status only: the response body of whatever answered is never
+        # echoed back, so the test cannot be used to read other services.
+        return {"ok": False, "error": f"HTTP {e.response.status_code}"}
     except httpx.HTTPError as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {str(e) or e.__class__.__name__}"}
+        return {"ok": False, "error": type(e).__name__}
     except Exception as e:  # pragma: no cover — SDK errors vary
-        return {"ok": False, "error": f"{type(e).__name__}: {str(e)}"}
+        status = getattr(e, "status_code", None)
+        suffix = f" (HTTP {status})" if isinstance(status, int) else ""
+        return {"ok": False, "error": f"{type(e).__name__}{suffix}"}
 
 
 def _model_in_list(model: str, available: list[str]) -> bool:
@@ -217,8 +275,13 @@ def _model_in_list(model: str, available: list[str]) -> bool:
 
 @router.get("/llm-providers")
 async def get_llm_providers(current_user: dict = Depends(get_current_user)):
-    """Get the ordered list of LLM providers."""
+    """Get the ordered list of LLM providers.
+
+    Non-admins get only what the provider pickers need (id, name, model).
+    """
     config = get_config()
+    if not _is_admin(current_user):
+        return [_public_provider_view(p.model_dump()) for p in config.llm.providers]
     providers = []
     for p in config.llm.providers:
         entry = p.model_dump()
@@ -250,8 +313,8 @@ async def update_llm_providers(
     new_providers: list[LlmProviderEntry] = []
     for i, raw in enumerate(providers):
         pid = raw.get("id", f"llm-{i}")
-        if not raw.get("api_key") and pid in existing_by_id:
-            raw["api_key"] = existing_by_id[pid].api_key
+        _check_urls(raw, ("base_url",))
+        _carry_secrets(raw, existing_by_id.get(pid), _LLM_SECRET_URLS, raw.get("name") or pid)
         raw["id"] = pid
         new_providers.append(LlmProviderEntry(**raw))
 
@@ -271,8 +334,10 @@ async def update_llm_providers(
 
 @router.get("/ocr-providers")
 async def get_ocr_providers(current_user: dict = Depends(get_current_user)):
-    """Get the ordered list of OCR providers."""
+    """Get the ordered list of OCR providers (picker fields only for non-admins)."""
     config = get_config()
+    if not _is_admin(current_user):
+        return [_public_provider_view(p.model_dump()) for p in config.ocr.providers]
     providers = []
     for p in config.ocr.providers:
         entry = p.model_dump()
@@ -304,11 +369,12 @@ async def update_ocr_providers(
     new_providers: list[OcrProviderEntry] = []
     for i, raw in enumerate(providers):
         pid = raw.get("id", f"ocr-{i}")
-        if pid in existing_by_id:
-            existing = existing_by_id[pid]
-            for key_field in ("remote_api_key", "llm_api_key", "google_vision_key"):
-                if not raw.get(key_field):
-                    raw[key_field] = getattr(existing, key_field, "")
+        _check_urls(raw, _OCR_URL_FIELDS)
+        existing = existing_by_id.get(pid)
+        _carry_secrets(raw, existing, _OCR_SECRET_URLS, raw.get("name") or pid)
+        # The Google Vision endpoint is fixed, so its key carries over as before.
+        if existing is not None and not raw.get("google_vision_key"):
+            raw["google_vision_key"] = existing.google_vision_key
         raw["id"] = pid
         new_providers.append(OcrProviderEntry(**raw))
 
@@ -328,8 +394,10 @@ async def update_ocr_providers(
 
 @router.get("/vision-providers")
 async def get_vision_providers(current_user: dict = Depends(get_current_user)):
-    """Get the ordered list of Vision-LLM providers."""
+    """Get the ordered list of Vision-LLM providers (picker fields only for non-admins)."""
     config = get_config()
+    if not _is_admin(current_user):
+        return [_public_provider_view(p.model_dump()) for p in config.vision.providers]
     providers = []
     for p in config.vision.providers:
         entry = p.model_dump()
@@ -360,8 +428,8 @@ async def update_vision_providers(
     new_providers: list[VisionLlmProviderEntry] = []
     for i, raw in enumerate(providers):
         pid = raw.get("id", f"vision-{i}")
-        if not raw.get("api_key") and pid in existing_by_id:
-            raw["api_key"] = existing_by_id[pid].api_key
+        _check_urls(raw, ("base_url",))
+        _carry_secrets(raw, existing_by_id.get(pid), _LLM_SECRET_URLS, raw.get("name") or pid)
         raw["id"] = pid
         new_providers.append(VisionLlmProviderEntry(**raw))
 
@@ -395,7 +463,7 @@ def _count_credential_references(config, credential_id: str) -> dict:
 
 
 @router.get("/credentials")
-async def get_credentials(current_user: dict = Depends(get_current_user)):
+async def get_credentials(current_user: dict = Depends(require_role("admin"))):
     """Return the shared credentials list with api_key masked + reference counts."""
     config = get_config()
     out = []
@@ -433,8 +501,8 @@ async def update_credentials(
     new_ids: set[str] = set()
     for raw in credentials:
         cid = raw.get("id") or _new_credential_id()
-        if not raw.get("api_key") and cid in existing_by_id:
-            raw["api_key"] = existing_by_id[cid].api_key
+        _check_urls(raw, ("base_url",))
+        _carry_secrets(raw, existing_by_id.get(cid), _LLM_SECRET_URLS, raw.get("name") or cid)
         raw["id"] = cid
         new_creds.append(CredentialEntry(**raw))
         new_ids.add(cid)
@@ -462,7 +530,7 @@ async def update_credentials(
 
 
 @router.get("/general-llm")
-async def get_general_llm(current_user: dict = Depends(get_current_user)):
+async def get_general_llm(current_user: dict = Depends(require_role("admin"))):
     """Return the general (non-pipeline) LLM configuration. Concurrency
     comes from the referenced credential."""
     config = get_config()
@@ -513,7 +581,7 @@ async def update_general_llm(
 
 
 @router.get("/translation-defaults")
-async def get_translation_defaults(current_user: dict = Depends(get_current_user)):
+async def get_translation_defaults(current_user: dict = Depends(require_role("admin"))):
     """Return the system-wide default OCR + LLM provider IDs used by
     translation flows. Empty string means "fall through to first
     enabled"; the doctor's translate-region endpoint applies these
@@ -590,22 +658,30 @@ def _resolve_test_entry(
     entry_cls,
     *,
     preserve_secret_fields: tuple[str, ...],
+    secret_urls: dict[str, str] | None = None,
 ) -> object:
     """Resolve which provider entry to test.
 
     If the request carries an inline ``provider``, build an entry from it,
     merging in secret fields from the matching saved entry when the inline
-    value is blank. Otherwise look up the saved entry by id.
+    value is blank and the secret's URL is unchanged. Otherwise look up the
+    saved entry by id.
     """
+    secret_urls = secret_urls or {}
     if body.provider is not None:
         raw = dict(body.provider)
         pid = raw.get("id")
-        if pid:
-            existing = next((p for p in saved_providers if p.id == pid), None)
-            if existing is not None:
-                for field in preserve_secret_fields:
-                    if not raw.get(field):
-                        raw[field] = getattr(existing, field, "")
+        existing = next((p for p in saved_providers if p.id == pid), None) if pid else None
+        if existing is not None:
+            for field in preserve_secret_fields:
+                if raw.get(field):
+                    continue
+                url_field = secret_urls.get(field)
+                # A stored secret is only reused against the URL it was
+                # saved with; a changed URL needs the secret typed again.
+                if url_field and not same_url(raw.get(url_field), getattr(existing, url_field, "")):
+                    continue
+                raw[field] = getattr(existing, field, "")
         return entry_cls(**raw)
     if body.provider_id:
         entry = next((p for p in saved_providers if p.id == body.provider_id), None)
@@ -613,6 +689,45 @@ def _resolve_test_entry(
             raise HTTPException(status_code=404, detail="Provider not found")
         return entry
     raise HTTPException(status_code=400, detail="Either provider_id or provider must be supplied")
+
+
+async def _guarded_test_target(
+    body: TestProviderRequest,
+    entry,
+    saved_providers,
+    *,
+    kind: str,
+) -> tuple[str, str, str, str]:
+    """Resolve ``(type, base_url, api_key, model)`` for a test and refuse
+    targets a stored secret must not be sent to.
+
+    - The base URL must pass :func:`assert_url_resolves_safely`.
+    - For an inline (unsaved) entry, a key that did not come with the
+      request (the saved entry's or a shared credential's) is only used
+      against the URL it is stored with.
+    """
+    eff_type, base_url, api_key, model, _ = _resolve_test_connection(entry, kind=kind)
+    if (eff_type or "").lower() != "claude":  # the Anthropic SDK ignores base_url
+        try:
+            await assert_url_resolves_safely(base_url, field="base_url")
+        except UnsafeUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if body.provider is not None and api_key:
+            secret_field = "llm_api_key" if kind == "llm_vision" else "api_key"
+            if api_key != (body.provider.get(secret_field) or ""):
+                pid = body.provider.get("id")
+                saved = next((p for p in saved_providers if p.id == pid), None) if pid else None
+                if saved is not None:
+                    stored_url = _resolve_test_connection(saved, kind=kind)[1]
+                else:
+                    cred = resolve_credential(get_config(), getattr(entry, "credential_id", ""))
+                    stored_url = cred.base_url if cred else ""
+                if not same_url(base_url, stored_url):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Re-enter the API key to test against a changed base URL",
+                    )
+    return eff_type, base_url, api_key, model
 
 
 @router.post("/test-llm-provider")
@@ -629,9 +744,15 @@ async def test_llm_provider(
     """
     config = get_config()
     entry = _resolve_test_entry(
-        body, config.llm.providers, LlmProviderEntry, preserve_secret_fields=("api_key",)
+        body,
+        config.llm.providers,
+        LlmProviderEntry,
+        preserve_secret_fields=("api_key",),
+        secret_urls=_LLM_SECRET_URLS,
     )
-    eff_type, base_url, api_key, model, _ = _resolve_test_connection(entry, kind="llm")
+    eff_type, base_url, api_key, model = await _guarded_test_target(
+        body, entry, config.llm.providers, kind="llm"
+    )
     return await _probe_metadata(eff_type, base_url, api_key, model)
 
 
@@ -647,7 +768,16 @@ async def test_ocr_provider(
         config.ocr.providers,
         OcrProviderEntry,
         preserve_secret_fields=("remote_api_key", "llm_api_key", "google_vision_key"),
+        secret_urls=_OCR_SECRET_URLS,
     )
+
+    if entry.type == "tesseract_remote":
+        try:
+            await assert_url_resolves_safely(entry.remote_url, field="remote_url")
+        except UnsafeUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    elif entry.type == "llm_vision":
+        eff = await _guarded_test_target(body, entry, config.ocr.providers, kind="llm_vision")
 
     try:
         if entry.type == "tesseract":
@@ -670,11 +800,7 @@ async def test_ocr_provider(
                 return {"ok": True, "detail": f"Remote OCR reachable (HTTP {resp.status_code})"}
 
         elif entry.type == "llm_vision":
-            eff_type, base_url, api_key, model, _ = _resolve_test_connection(
-                entry,
-                kind="llm_vision",
-            )
-            return await _probe_metadata(eff_type, base_url, api_key, model)
+            return await _probe_metadata(*eff)
 
         elif entry.type == "google_vision":
             if not entry.google_vision_key:
@@ -686,13 +812,14 @@ async def test_ocr_provider(
                 )
                 if resp.status_code in (200, 400):
                     return {"ok": True, "detail": "Google Vision API key is valid"}
-                return {"ok": False, "error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
+                return {"ok": False, "error": f"HTTP {resp.status_code}"}
 
         else:
             return {"ok": False, "error": f"Unknown provider type: {entry.type}"}
 
     except Exception as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {str(e)}"}
+        # Class name only: exception text can carry the remote's response.
+        return {"ok": False, "error": type(e).__name__}
 
 
 @router.post("/test-vision-provider")
@@ -708,7 +835,13 @@ async def test_vision_provider(
     """
     config = get_config()
     entry = _resolve_test_entry(
-        body, config.vision.providers, VisionLlmProviderEntry, preserve_secret_fields=("api_key",)
+        body,
+        config.vision.providers,
+        VisionLlmProviderEntry,
+        preserve_secret_fields=("api_key",),
+        secret_urls=_LLM_SECRET_URLS,
     )
-    eff_type, base_url, api_key, model, _ = _resolve_test_connection(entry, kind="vision")
+    eff_type, base_url, api_key, model = await _guarded_test_target(
+        body, entry, config.vision.providers, kind="vision"
+    )
     return await _probe_metadata(eff_type, base_url, api_key, model)

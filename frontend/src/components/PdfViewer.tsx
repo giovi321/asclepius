@@ -32,7 +32,6 @@ import {
   MenuTrigger,
 } from "@/components/ui/Menu";
 
-import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
 // Worker init is a module-level side effect (runs once per session, so
@@ -552,7 +551,9 @@ export default function PdfViewer({
                     ? { width: containerWidth }
                     : { scale: 1.0 })}
                 renderTextLayer={!selectionMode}
-                renderAnnotationLayer={!selectionMode}
+                // Off: a document's own link/form annotations would become
+                // clickable overlays (phishing links planted in an upload).
+                renderAnnotationLayer={false}
                 onRenderError={onPageRenderError}
                 onRenderSuccess={handlePageRenderSuccess}
                 onLoadSuccess={(p) => {

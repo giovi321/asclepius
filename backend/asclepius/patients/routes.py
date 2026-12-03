@@ -191,17 +191,41 @@ async def delete_patient(
         if role != "owner":
             raise HTTPException(status_code=403, detail="Only owners can delete patients")
 
-    # Disassociate documents (set patient_id to NULL rather than deleting)
-    await db.execute(
-        "UPDATE documents SET patient_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE patient_id = ?",
-        (patient_id,),
-    )
-
-    # Remove access entries
-    await db.execute("DELETE FROM user_patient_access WHERE patient_id = ?", (patient_id,))
-
-    # Delete the patient
-    await db.execute("DELETE FROM patients WHERE id = ?", (patient_id,))
-    await db.commit()
+    # One transaction: either every dependent row is handled and the
+    # patient is gone, or nothing changes. Documents are kept but
+    # unassigned (as before); the patient's extracted records cannot be
+    # unassigned (patient_id is NOT NULL) and are deleted with the patient.
+    # Without this the lab_results / encounters / ... foreign keys made
+    # the final DELETE fail with a 500.
+    try:
+        await db.execute(
+            "UPDATE documents SET event_id = NULL "
+            "WHERE event_id IN (SELECT id FROM medical_events WHERE patient_id = ?)",
+            (patient_id,),
+        )
+        await db.execute(
+            "UPDATE documents SET patient_id = NULL, updated_at = CURRENT_TIMESTAMP "
+            "WHERE patient_id = ?",
+            (patient_id,),
+        )
+        for table in (
+            "lab_results",
+            "encounters",
+            "medications",
+            "vaccinations",
+            "imaging_studies",
+            "chat_history",
+        ):
+            await db.execute(f"DELETE FROM {table} WHERE patient_id = ?", (patient_id,))
+        await db.execute(
+            "UPDATE invoice_items SET patient_id = NULL WHERE patient_id = ?", (patient_id,)
+        )
+        # medical_events, document_shares and user_patient_access cascade.
+        await db.execute("DELETE FROM user_patient_access WHERE patient_id = ?", (patient_id,))
+        await db.execute("DELETE FROM patients WHERE id = ?", (patient_id,))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
     return {"status": "deleted", "patient_id": patient_id}

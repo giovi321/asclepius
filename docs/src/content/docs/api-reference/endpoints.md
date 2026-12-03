@@ -14,7 +14,7 @@ All endpoints require authentication unless noted. Base prefix: `/api`
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/setup/status` | No | Returns `{"needs_setup": true/false}`, true when no users exist |
+| `GET` | `/api/setup/status` | No | Returns `{"needs_setup": true/false, "token_required": true/false}`, true when no users exist |
 | `POST` | `/api/setup/complete` | No | Create first admin user + first patient (only works when no users exist) |
 
 ### Setup request
@@ -26,11 +26,12 @@ All endpoints require authentication unless noted. Base prefix: `/api`
   "display_name": "Alex Smith",
   "patient_name": "Alex Smith",
   "patient_date_of_birth": "1990-01-15",
-  "patient_sex": "M"
+  "patient_sex": "M",
+  "setup_token": "<from the asclepius-core log or ASCLEPIUS_SETUP_TOKEN>"
 }
 ```
 
-Only `username`, `password`, and `patient_name` are required. All other fields are optional. On success, a session cookie is set so the user is automatically logged in.
+`setup_token` is required (403 when wrong). Only `username`, `password`, `setup_token` and `patient_name` are required. All other fields are optional. On success, a session cookie is set so the user is automatically logged in.
 
 ## Authentication
 

@@ -152,6 +152,9 @@ async def get_user_access(
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
+    # Admins see anyone's grants; everybody else only their own.
+    if current_user.get("role") != "admin" and current_user["id"] != user_id:
+        raise HTTPException(status_code=403, detail="Not allowed")
     cursor = await db.execute(
         """SELECT p.id, p.slug, p.display_name, upa.role
            FROM patients p

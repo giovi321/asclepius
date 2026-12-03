@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import api from "@/api/client";
 import { usePatient } from "@/contexts/PatientContext";
 import { usePointerCoarse } from "@/hooks/useMediaQuery";
 import Sheet from "@/components/ui/Sheet";
 import { FileText, MessageCircle, Plus, Send } from "lucide-react";
 import { AiOrb } from "@/components/ui/AiOrb";
+import ChatMarkdown from "@/components/chat/ChatMarkdown";
 
 interface ChatSource {
   id: number;
@@ -197,24 +196,6 @@ export default function ChatPage() {
             </p>
           )}
           {messages.map((msg, i) => {
-            // Resolve an LLM-emitted href back to /documents/<id> when the
-            // model produced a filename-only link. Keeps already-correct
-            // /documents/<id> links untouched.
-            const resolveHref = (href: string | undefined): string => {
-              if (!href) return "#";
-              if (/^\/documents\/\d+$/.test(href)) return href;
-              const sources = msg.sources || [];
-              const stripped = href
-                .replace(/^\/+/, "")
-                .replace(/^documents\//, "");
-              const match = sources.find(
-                (s) =>
-                  s.filename &&
-                  (s.filename === href || s.filename === stripped),
-              );
-              if (match) return `/documents/${match.id}`;
-              return href;
-            };
             return (
               <div
                 key={i}
@@ -229,118 +210,10 @@ export default function ChatPage() {
                 >
                   {msg.role === "assistant" ? (
                     <div className="markdown-body">
-                      <ReactMarkdown
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          p: ({ children }) => (
-                            <p className="my-1.5 leading-relaxed">{children}</p>
-                          ),
-                          ul: ({ children }) => (
-                            <ul className="my-1.5 list-disc pl-5 space-y-0.5">
-                              {children}
-                            </ul>
-                          ),
-                          ol: ({ children }) => (
-                            <ol className="my-1.5 list-decimal pl-5 space-y-0.5">
-                              {children}
-                            </ol>
-                          ),
-                          li: ({ children }) => (
-                            <li className="leading-relaxed">{children}</li>
-                          ),
-                          h1: ({ children }) => (
-                            <h1 className="my-2 text-base font-semibold">
-                              {children}
-                            </h1>
-                          ),
-                          h2: ({ children }) => (
-                            <h2 className="my-2 text-sm font-semibold">
-                              {children}
-                            </h2>
-                          ),
-                          h3: ({ children }) => (
-                            <h3 className="my-2 text-sm font-semibold">
-                              {children}
-                            </h3>
-                          ),
-                          strong: ({ children }) => (
-                            <strong className="font-semibold">
-                              {children}
-                            </strong>
-                          ),
-                          em: ({ children }) => (
-                            <em className="italic">{children}</em>
-                          ),
-                          code: ({ children, className }) =>
-                            className ? (
-                              <code
-                                className={`${className} block rounded bg-background/60 px-2 py-1 text-xs`}
-                              >
-                                {children}
-                              </code>
-                            ) : (
-                              <code className="rounded bg-background/60 px-1 py-0.5 text-xs">
-                                {children}
-                              </code>
-                            ),
-                          pre: ({ children }) => (
-                            <pre className="my-2 overflow-x-auto rounded bg-background/60 p-2 text-xs">
-                              {children}
-                            </pre>
-                          ),
-                          a: ({ href, children }) => {
-                            const resolved = resolveHref(href);
-                            // Internal doc links route through the SPA so
-                            // clicking them lands on the document detail page
-                            // instead of full-page navigating away.
-                            if (/^\/documents\/\d+$/.test(resolved)) {
-                              return (
-                                <Link
-                                  to={resolved}
-                                  className="text-primary underline"
-                                >
-                                  {children}
-                                </Link>
-                              );
-                            }
-                            return (
-                              <a
-                                href={resolved}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-primary underline"
-                              >
-                                {children}
-                              </a>
-                            );
-                          },
-                          table: ({ children }) => (
-                            <div className="my-2 overflow-x-auto">
-                              <table className="border-collapse text-xs">
-                                {children}
-                              </table>
-                            </div>
-                          ),
-                          th: ({ children }) => (
-                            <th className="border px-2 py-1 text-left font-semibold">
-                              {children}
-                            </th>
-                          ),
-                          td: ({ children }) => (
-                            <td className="border px-2 py-1">{children}</td>
-                          ),
-                          blockquote: ({ children }) => (
-                            <blockquote className="my-2 border-l-2 border-muted-foreground/40 pl-3 italic">
-                              {children}
-                            </blockquote>
-                          ),
-                          hr: () => (
-                            <hr className="my-2 border-muted-foreground/20" />
-                          ),
-                        }}
-                      >
-                        {msg.content}
-                      </ReactMarkdown>
+                      <ChatMarkdown
+                        content={msg.content}
+                        sources={msg.sources || []}
+                      />
                     </div>
                   ) : (
                     msg.content

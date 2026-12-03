@@ -2,12 +2,12 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 import aiosqlite
 from asclepius.auth.session import get_current_user
-from asclepius.authz import require_patient_access
+from asclepius.authz import require_document_access, require_patient_access
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
 from asclepius.patients.service import check_patient_access
@@ -337,26 +337,29 @@ async def update_event(
 @router.delete("/{event_id}", response_model=EventOkResponse)
 async def delete_event(
     event_id: int,
+    request: Request,
     delete_documents: bool = False,
     current_user: dict = Depends(get_current_user),
     db: aiosqlite.Connection = Depends(get_db),
 ):
     await _event_with_access(db, event_id, current_user, require_delete=True)
     if delete_documents:
-        # Delete all linked documents from disk and DB
-        cursor = await db.execute(
-            "SELECT id, file_path FROM documents WHERE event_id = ?", (event_id,)
-        )
-        docs = await cursor.fetchall()
-        import os
+        # Each linked document goes through the regular document delete:
+        # write access on that document, the DB file_path resolved inside the
+        # vault (never removed as a raw path), processing cancelled, audited.
+        # Access is checked for all of them first so the request either
+        # deletes every document or none.
+        from asclepius.documents.routes import delete_doc
+        from asclepius.documents.service import get_document
 
-        for doc in docs:
-            if doc["file_path"]:
-                try:
-                    os.remove(doc["file_path"])
-                except OSError:
-                    pass
-            await db.execute("DELETE FROM documents WHERE id = ?", (doc["id"],))
+        cursor = await db.execute("SELECT id FROM documents WHERE event_id = ?", (event_id,))
+        doc_ids = [row[0] for row in await cursor.fetchall()]
+        for doc_id in doc_ids:
+            doc = await get_document(db, doc_id)
+            if doc is not None:
+                await require_document_access(db, doc, current_user, write=True)
+        for doc_id in doc_ids:
+            await delete_doc(doc_id, request, current_user, db)
 
     # Remove links
     await db.execute("DELETE FROM document_event_links WHERE event_id = ?", (event_id,))

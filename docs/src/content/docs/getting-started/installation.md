@@ -3,14 +3,14 @@ title: "Installation"
 ---
 
 :::danger[Do not expose Asclepius directly to the internet]
-Asclepius is **not hardened for direct public-internet exposure**. The built-in authentication has no rate limiting, no MFA, and no account-lockout protection, it exists to make solo / LAN installs frictionless.
+Asclepius is **not hardened for direct public-internet exposure**. The built-in password login has a per-IP, per-username rate limit on failed attempts, but no MFA and no account lockout. It exists to make solo / LAN installs frictionless.
 
 For any deployment that is reachable from outside a trusted network, or that has more than a single user, you **must** front Asclepius with one of:
 
 - An **OIDC provider** such as [Authentik](https://goauthentik.io/), Keycloak, Auth0, or Google (recommended, see [User Management](../admin-guide/user-management/)), and/or
 - A **VPN** (WireGuard, Tailscale, …) or an **authenticating reverse proxy**.
 
-The local username/password login should be treated as a single-user convenience, not a production auth system. Bind port `8070` to `127.0.0.1` or a private subnet, never `0.0.0.0` on a public host.
+The local username/password login should be treated as a single-user convenience, not a production auth system. The bundled compose file publishes port `8070` on `127.0.0.1` by default (`ASCLEPIUS_HOST_IP`); set it to a private LAN address if your reverse proxy runs on another host, never `0.0.0.0` on a public host.
 
 The one exception is the **doctor-share surface**. The bundled `asclepius-share` service (same image, `ASCLEPIUS_MODE=share`) only mounts `/api/share/*` and the `/share/...` SPA pages, returns 404 for every admin or patient route, and is the supported way to publish that surface over the public internet. See [Doctor shares → Publishing the share surface](../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet).
 :::
@@ -46,28 +46,31 @@ If you do not plan to expose share access to the internet, you can simply leave 
 
 Each container includes:
 
-- Python 3.13 + FastAPI backend
+- Python 3.14 + FastAPI backend, installed from the pinned dependency set in `backend/requirements.txt`
 - Pre-built React frontend (served as static files)
 - Tesseract OCR with English, Italian, German, French, and Spanish language packs
 
+Both services run with `no-new-privileges` and `cap_drop: ALL`. `asclepius-core` adds back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID` and `SETGID`, which its entrypoint needs to fix the ownership of the bind mounts before it drops to the unprivileged user. See [Security model](../../admin-guide/security-model/) for the full list of defences and operator settings.
+
 ### Environment Variables
 
-You can set environment variables in a `.env` file alongside `docker-compose.yml`, or directly in the compose file:
+You can set environment variables in a `.env` file alongside `docker-compose.yml` (copy `.env.example`), or directly in the compose file.
 
-Application env vars are prefixed with `ASCLEPIUS_`. The `TZ` variable is a plain Linux timezone name consumed by the container.
+The backend reads only `ASCLEPIUS_`-prefixed names. The compose file maps a few unprefixed `.env` names onto them: `SECRET_KEY` becomes `ASCLEPIUS_SECRET_KEY`, `ANTHROPIC_API_KEY` and `GOOGLE_VISION_KEY` become `ASCLEPIUS_ANTHROPIC_API_KEY` and `ASCLEPIUS_GOOGLE_VISION_KEY`. `ASCLEPIUS_VAULT_PATH` and `ASCLEPIUS_DATA_PATH` in `.env` are host paths; inside the containers the compose file sets the vault to `/data/vault`, the database to `/data/config/asclepius.sqlite` and `settings.yaml` to `/data/config/settings.yaml`. The `TZ` variable is a plain Linux timezone name consumed by the container.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ASCLEPIUS_SECRET_KEY` | Session signing key (change in production!) | `change-me-in-production` |
+| `ASCLEPIUS_SECRET_KEY` | Signs sessions and derives the keys that protect share secrets. Set it as `SECRET_KEY` in `.env`: compose refuses to start without it. In production the app refuses to start when the key is shorter than 32 characters or is one of the example values (anything containing `REPLACE_ME`, `change-me` and similar) | none |
 | `ASCLEPIUS_ANTHROPIC_API_KEY` | Populates the Claude credential/provider `api_key` if one exists | |
 | `ASCLEPIUS_OLLAMA_URL` | Populates the Ollama credential/provider `base_url` if one exists | |
 | `ASCLEPIUS_GOOGLE_VISION_KEY` | Populates `ocr.google_vision_key` and flips `cloud_ocr_enabled` on | |
-| `ASCLEPIUS_COOKIE_SECURE` | Truthy value forces `Secure` cookies (set behind HTTPS) | `false` |
+| `ASCLEPIUS_COOKIE_SECURE` | `Secure` attribute on cookies. Production refuses to start with it off | `1` |
 | `ASCLEPIUS_CORS_ORIGINS` | Comma-separated list of allowed CORS origins | |
-| `ASCLEPIUS_VAULT_PATH` | Overrides `vault.root_path` and all sub-paths | `/vault` |
-| `ASCLEPIUS_DB_PATH` | Overrides `database.path` | `/vault/asclepius.sqlite` |
-| `ASCLEPIUS_CONFIG_PATH` | Path to `settings.yaml` | `config/settings.yaml` |
-| `ASCLEPIUS_ENV` | `development` or `production` (affects log formatting) | `production` |
+| `ASCLEPIUS_VAULT_PATH` | In `.env`: host path of the vault. Inside the container: overrides `vault.root_path` and all sub-paths | `./vault` (host), `/data/vault` (container) |
+| `ASCLEPIUS_DATA_PATH` | Host path of the directory that holds the database and `settings.yaml` | `./data` |
+| `ASCLEPIUS_DB_PATH` | Overrides `database.path` (set by the compose file) | `/data/config/asclepius.sqlite` |
+| `ASCLEPIUS_CONFIG_PATH` | Path to `settings.yaml` (set by the compose file) | `/data/config/settings.yaml` |
+| `ASCLEPIUS_ENV` | `development` or `production`. Production enforces the secret-key and cookie checks and does not serve `/openapi.json`, `/docs` or `/redoc` | `production` |
 | `ASCLEPIUS_MODE` | `core` (full app) or `share` (public doctor-share surface only) | `core` |
 | `ASCLEPIUS_PORT` | Host port for `asclepius-core` (LAN-only) | `8070` |
 | `ASCLEPIUS_SHARE_PORT` | Host port for `asclepius-share` (publishable behind TLS) | `8071` |
@@ -76,17 +79,19 @@ Application env vars are prefixed with `ASCLEPIUS_`. The `TZ` variable is a plai
 | `ASCLEPIUS_TRUSTED_PROXY_COUNT` | Reverse proxies in front of the app that append to `X-Forwarded-For`; the client IP is that many entries from the right | `1` |
 | `ASCLEPIUS_HOST_IP` | Host interface the compose ports are published on | `127.0.0.1` |
 | `ASCLEPIUS_SETUP_TOKEN` | Fixed token for the first-launch wizard (otherwise a random one is logged) | |
+| `SHARE_ANTHROPIC_API_KEY`, `SHARE_GOOGLE_VISION_KEY` | Env keys for `asclepius-share` only. Unset: the share container gets the same keys as core. Set, even to an empty value: it gets that value instead | unset |
+| `PUID`, `PGID` | UID and GID that `asclepius-core` drops to after its entrypoint and that `asclepius-share` runs as. Match the owner of the host data and vault directories | `1000` |
 | `TZ` | Container timezone (IANA timezone name) | `Europe/Zurich` |
 
 Example `.env` file:
 
 ```env
-ASCLEPIUS_SECRET_KEY=your-random-secret-key-at-least-32-chars
-ASCLEPIUS_ANTHROPIC_API_KEY=sk-ant-api03-...
+SECRET_KEY=<output of: python -c "import secrets; print(secrets.token_urlsafe(48))">
+ANTHROPIC_API_KEY=sk-ant-api03-...
 TZ=Europe/Zurich
 ```
 
-Unprefixed names (`SECRET_KEY`, `ANTHROPIC_API_KEY`, etc.) are **not** read by the backend. If your orchestration tooling exposes those, map them to the `ASCLEPIUS_`-prefixed names in `docker-compose.yml` via `environment:` substitution.
+If you run the image without the bundled compose file, pass the `ASCLEPIUS_`-prefixed names directly: the backend does not read `SECRET_KEY` or `ANTHROPIC_API_KEY`.
 
 ### Connecting to Ollama
 
@@ -117,15 +122,17 @@ If Ollama runs on a different machine, use that machine's IP or hostname. Vision
 
 ### Volume Mounts
 
-The default `docker-compose.yml` mounts two directories:
+The default `docker-compose.yml` mounts two host directories into `asclepius-core`:
 
 | Host Path | Container Path | Purpose |
 |-----------|---------------|---------|
-| `./vault` | `/vault` | All documents, organized files, and the SQLite database |
-| `./config` | `/config` | `settings.yaml` configuration file |
+| `./vault` (`ASCLEPIUS_VAULT_PATH`) | `/data/vault` | Documents, organized files, imaging studies, scheduled backups |
+| `./data` (`ASCLEPIUS_DATA_PATH`) | `/data/config` | SQLite database and `settings.yaml` |
+
+`asclepius-share` mounts the vault read-only (except `region_translations/`) and `settings.yaml` read-only; see [Doctor shares → Deployment checklist](../../admin-guide/doctor-shares/#deployment-checklist) for the host preparation it needs.
 
 :::tip[Back up the vault]
-The `vault/` directory contains all your documents and the SQLite database. Make sure to include it in your backup strategy. You can also download a database backup from the Settings page in the web UI.
+The `vault/` directory holds your documents and `data/` holds the SQLite database and `settings.yaml`. Include both in your backup strategy, and keep a copy of `SECRET_KEY`: the stored copies of share links and manual share codes are encrypted with a key derived from it. You can also download a database backup from the Settings page in the web UI.
 
 :::
 
@@ -134,7 +141,7 @@ The `vault/` directory contains all your documents and the SQLite database. Make
 1. Open [http://localhost:8070](http://localhost:8070)
 2. On first launch (no users in the database), a **setup wizard** appears
 3. Enter the setup token: `docker compose logs asclepius-core | grep "Setup token"` (or the value of `ASCLEPIUS_SETUP_TOKEN` if you set one). Only someone with access to the host can claim the first admin account
-4. Create your admin account (username, password, display name)
+4. Create your admin account (username, password, display name). The password needs at least 12 characters (`auth.min_password_length`)
 5. Create your first patient profile, pre-filled with your display name, with optional date of birth and sex
 6. After completing the wizard, you are automatically logged in and redirected to the dashboard
 

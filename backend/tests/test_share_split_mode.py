@@ -212,9 +212,7 @@ def test_missing_export_answers_constant_shape_in_share_mode(split):
         token = ctx["token"]
         assert client.get(f"/api/share/{token}/info").json() == {"delivery": "manual"}
         assert client.post(f"/api/share/{token}/request-otp", headers=CSRF).status_code == 204
-        res = client.post(
-            f"/api/share/{token}/verify-otp", json={"code": "123456"}, headers=CSRF
-        )
+        res = client.post(f"/api/share/{token}/verify-otp", json={"code": "123456"}, headers=CSRF)
         assert res.status_code == 410
         assert client.post("/api/share/heartbeat", headers=CSRF).json() == {"active": False}
 
@@ -483,7 +481,9 @@ def test_http_error_ingestion_is_capped_per_run(share_app, tmp_path, monkeypatch
     db_path = _core_ready(share_app, tmp_path, monkeypatch)
     monkeypatch.setattr(ingest, "HTTP_ERROR_BATCH", 2)
     monkeypatch.setattr(ingest, "HTTP_ERROR_MAX_PER_RUN", 4)
-    _insert_errors([("GET", f"/api/share/x{i}", 404, None, "2026-12-04 01:02:03") for i in range(7)])
+    _insert_errors(
+        [("GET", f"/api/share/x{i}", 404, None, "2026-12-04 01:02:03") for i in range(7)]
+    )
     assert asyncio.run(ingest.run_ingestion(str(db_path))).http_errors_copied == 4
     assert asyncio.run(ingest.run_ingestion(str(db_path))).http_errors_copied == 3
     assert len(_share_http_rows(db_path)) == 7

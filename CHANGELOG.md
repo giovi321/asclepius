@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   settings and the providers a doctor's translate request can resolve to;
   no OIDC, backup or core key. Core refuses to start in production without
   `SHARE_SECRET_KEY` (or with one equal to `SECRET_KEY`); the share
-  container refuses to start if it is handed `SECRET_KEY`. Upgrade: snapshot
+  container refuses to start if it is handed `SECRET_KEY`, and has no core
+  database at all. Its HTTP errors reach the admin audit log as
+  `http.error` with resource type `share-http`, share tokens redacted; the
+  ingestion cursors live in the core database. Upgrade: snapshot
   the DB, set `SHARE_SECRET_KEY`, create and `chown 1000:1000`
   `./share-export` and `./share-state`, take the new compose file. Pending
   manual share codes are burned and must be requested again. See

@@ -223,9 +223,7 @@ async def _set_cursor(core: aiosqlite.Connection, name: str, last_id: int) -> No
     await core.commit()
 
 
-async def _cursor_for(
-    core: aiosqlite.Connection, state: aiosqlite.Connection, table: str
-) -> int:
+async def _cursor_for(core: aiosqlite.Connection, state: aiosqlite.Connection, table: str) -> int:
     """The core cursor for ``table``, reset to 0 when the state store was
     recreated since (its AUTOINCREMENT high-water mark is below the
     cursor)."""
@@ -490,9 +488,7 @@ async def _ingest_self_revocations(
 
 def redact_path(path: str) -> str:
     """Replace long opaque path segments (share tokens) with ``{token}``."""
-    return "/".join(
-        "{token}" if _OPAQUE_SEGMENT.fullmatch(seg) else seg for seg in path.split("/")
-    )
+    return "/".join("{token}" if _OPAQUE_SEGMENT.fullmatch(seg) else seg for seg in path.split("/"))
 
 
 def _validate_http_error(row: dict) -> tuple:

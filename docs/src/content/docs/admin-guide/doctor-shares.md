@@ -275,7 +275,7 @@ No core database, no vault, no `settings.yaml`, no `ASCLEPIUS_SECRET_KEY`. `shar
 
 Core is the only writer of the export. It rebuilds `export.sqlite`, `files/` and `share-settings.yaml` every 5 seconds when something changed, and at once when you create, change or revoke a share. Each file is replaced by an atomic rename, which is why both paths are directory mounts: a single-file bind mount would keep showing the old file.
 
-The share container writes only into `share-state`. Core reads that directory for the live views (sessions, queue, active OTP) and copies audit rows, region translations, self-revocations and HTTP error rows into its own database, checking each row as untrusted input. HTTP error rows land in the admin audit log with resource type `share-http`.
+The share container writes only into `share-state`. Core reads that directory for the live views (sessions, queue, active OTP) and copies audit rows, region translations, self-revocations and HTTP error rows into its own database, checking each row as untrusted input. HTTP error rows land in the admin audit log as `http.error` with resource type `share-http`; share tokens in their paths are replaced by `{token}`. The ingestion position is kept in the core database, so the share container cannot make core copy rows twice.
 
 The two containers share no secret key. Core holds `ASCLEPIUS_SECRET_KEY` (admin cookies, OIDC state, the encrypted share link) and `ASCLEPIUS_SHARE_SECRET_KEY`; the share container holds only `ASCLEPIUS_SHARE_SECRET_KEY` (OTP hash and the manual code the admin reads back). Share cookies are random values stored hashed, so no key signs them.
 

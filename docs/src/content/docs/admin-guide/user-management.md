@@ -17,7 +17,7 @@ Asclepius uses session-based authentication:
 
 - Passwords are hashed with bcrypt
 - Failed logins are rate-limited per client IP and username (`auth.login_max_attempts`, default 5 per `auth.login_window_seconds`, default 300); there is no account lockout
-- Sessions are server-side: the cookie carries a signed session id that maps to a row in the `sessions` table. See [Session Management](session-management/) for listing and revoking active logins.
+- Sessions are server-side: the cookie carries a signed session id that maps to a row in the `sessions` table. See [Session Management](../session-management/) for listing and revoking active logins.
 - Session lifetime is configurable via `auth.session_ttl_hours` (default: 720 hours / 30 days)
 
 ## Managing users

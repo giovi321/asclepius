@@ -24,6 +24,7 @@ from asclepius.config import get_config
 from asclepius.db.connection import get_db
 from asclepius.patients.service import check_patient_access
 from asclepius.share import service as share_service
+from asclepius.share.atrest import decrypt_secret
 
 # Same shape as the regex in asclepius.email.sender — duplicated here to
 # avoid the admin route pulling in the email package at import time.
@@ -227,7 +228,10 @@ async def list_shares(
     else:
         rows = await share_service.list_shares_for_user(db, current_user)
     for row in rows:
-        token = row.get("token_clear")
+        # token_clear is stored encrypted (see share/atrest.py); hand the
+        # admin UI the plain token, or None when it cannot be recovered.
+        token = decrypt_secret(row.get("token_clear"))
+        row["token_clear"] = token
         if token:
             row["share_url"] = _build_share_url(request, token)
         else:

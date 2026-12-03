@@ -69,6 +69,9 @@ export interface ShareMe {
   translate_rate_limit: ShareTranslateLimit;
   default_translation_language: string;
   allowed_translation_languages: string[];
+  /** Largest region the doctor may frame, as a fraction of the page area.
+   * 1 means no cap; below 1 the full-page translate option is hidden. */
+  region_max_area_fraction?: number;
 }
 
 interface ShareSessionContextType {

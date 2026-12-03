@@ -376,11 +376,16 @@ class ShareConfig(BaseModel):
         "If you did not expect this email, ignore it — the code is useless\n"
         "without the accompanying link.\n"
     )
-    # Share is revoked after this many consecutive OTP verify failures.
-    # Applies to BOTH manual and email delivery (per product decision)
-    # so a brute-force attempt over the wire kills the share regardless
-    # of how the code was conveyed.
+    # Share-level OTP lockout. Applies to BOTH manual and email delivery.
+    # Every ``share_lockout_after_failed`` consecutive verify failures lock
+    # the share for ``share_lockout_minutes`` (verify and request-otp answer
+    # 429 meanwhile). At ``share_revoke_after_failed`` consecutive failures
+    # the share is revoked for good. Only a successful verify resets the
+    # counter. A timed lock keeps a link-holder from bricking a share with
+    # three wrong guesses; the hard ceiling still bounds brute force.
     share_lockout_after_failed: int = 3
+    share_lockout_minutes: int = 15
+    share_revoke_after_failed: int = 10
     # Hard cap on email-OTP requests per share per rolling 24 h. Cheap
     # SQL-counted: looks at ``document_share_audit`` for the
     # ``otp_email_sent`` rows tied to the share. Default 20 is well
@@ -413,6 +418,10 @@ class ShareConfig(BaseModel):
     max_translation_chars: int = 50_000
     translation_max_expansion_ratio: float = 10.0
     translation_audit_enabled: bool = True
+    # Largest region a doctor may frame, as a fraction of the page area
+    # (bbox w * h). Keeps the region-translate path from being used to pull
+    # whole pages of text off a watermarked document. 1.0 disables the cap.
+    region_max_area_fraction: float = 0.5
 
 
 class SmtpConfig(BaseModel):

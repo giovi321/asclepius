@@ -19,7 +19,6 @@ const TRANSLATION_POLL_MS = 4000;
 interface RegionTranslation {
   id: number;
   page: number;
-  ocr_text: string | null;
   translated_text: string | null;
   has_thumbnail: boolean;
   target_language: string | null;
@@ -39,8 +38,6 @@ interface ShareDocumentDetail {
   summary_original: string | null;
   notes: string | null;
   language_source: string | null;
-  ocr_text: string | null;
-  ocr_text_en: string | null;
   page_count: number | null;
   original_filename: string | null;
   has_file: boolean;
@@ -66,6 +63,7 @@ export default function ShareDocumentPage() {
   const { id } = useParams<{ id: string }>();
   const { toast } = useToast();
   const { me, ended, theme, toggleTheme } = useShareSession();
+  const regionMaxArea = me?.region_max_area_fraction ?? 1;
   const docId = id ? parseInt(id, 10) : 0;
   const [doc, setDoc] = useState<ShareDocumentDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +143,16 @@ export default function ShareDocumentPage() {
 
   const onSelectionConfirm = async (page: number, bbox: NormalizedBbox) => {
     setSelectionMode(false);
+    // Mirror the server's region size cap so the doctor gets the reason
+    // at once instead of a failed request.
+    if (bbox.w * bbox.h > regionMaxArea) {
+      toast({
+        title: "Selected region is too large",
+        description: `Frame at most ${Math.round(regionMaxArea * 100)}% of the page.`,
+        variant: "error",
+      });
+      return;
+    }
     try {
       await shareApi.post(`/documents/${docId}/translate-region`, {
         page,
@@ -291,6 +299,7 @@ export default function ShareDocumentPage() {
               onTargetLanguageChange={setTargetLanguage}
               onStartRegionSelection={() => setSelectionMode(true)}
               onQueued={refresh}
+              allowFullPage={regionMaxArea >= 1}
             />
           </div>
 
@@ -349,16 +358,6 @@ export default function ShareDocumentPage() {
                         <p className="text-xs text-muted-foreground italic">
                           Translating...
                         </p>
-                      )}
-                      {rt.ocr_text && (
-                        <details className="mt-2">
-                          <summary className="cursor-pointer text-xs text-muted-foreground">
-                            Original text
-                          </summary>
-                          <p className="mt-1 text-xs whitespace-pre-wrap text-muted-foreground">
-                            {rt.ocr_text}
-                          </p>
-                        </details>
                       )}
                     </li>
                   );

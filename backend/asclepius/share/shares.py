@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import aiosqlite
 
+from asclepius.share.atrest import encrypt_secret
 from asclepius.share.tokens import generate_share_token, hash_token, utcnow_iso
 
 # ── Share row helpers ────────────────────────────────────────────
@@ -120,7 +121,9 @@ async def create_share(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             hash_token(raw_token),
-            raw_token,
+            # Encrypted so a copy of the DB alone yields no working link;
+            # the admin list decrypts it for the copy-link action.
+            encrypt_secret(raw_token),
             patient_id,
             created_by_user_id,
             recipient_label,

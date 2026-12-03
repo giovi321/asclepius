@@ -6,9 +6,9 @@ revoked, or the share itself is past its expiry — so the route handlers
 never need to repeat those checks.
 
 The doctor surface is intentionally narrow: list shared docs, view a
-single doc's full record, fetch a watermarked copy of the file, read
-existing translations, and ask for a fresh translation. No write of any
-kind goes through here.
+single doc's full record, fetch a watermarked copy of the file, read the
+region translations made through this share, and ask for a new one. The
+only writes are the share's own region-translation rows and audit rows.
 """
 
 from __future__ import annotations
@@ -96,18 +96,59 @@ _DOCTOR_DOC_FIELDS = frozenset(
 )
 
 
+# Child-table columns the doctor surface may return, per table. Same
+# allow-list contract as ``_DOCTOR_DOC_FIELDS``: clinical content only.
+# Internal keys (``patient_id``, ``document_id``, ``norm_*_id``), batch
+# identifiers (vaccination ``lot_number``) and any column added later stay
+# server-side unless named here.
+_DOCTOR_CHILD_FIELDS: dict[str, frozenset[str]] = {
+    "lab_results": frozenset(
+        {
+            "id",
+            "test_name_original",
+            "test_name_canonical",
+            "value",
+            "value_text",
+            "unit",
+            "reference_range_low",
+            "reference_range_high",
+            "is_abnormal",
+            "sample_type",
+            "panel_name",
+            "test_date",
+        }
+    ),
+    "medications": frozenset(
+        {
+            "id",
+            "brand_name",
+            "active_ingredient_original",
+            "medication_canonical_display",
+            "dosage",
+            "form",
+            "frequency",
+            "duration",
+            "quantity",
+            "prescribed_date",
+        }
+    ),
+    "vaccinations": frozenset(
+        {
+            "id",
+            "vaccine_name",
+            "manufacturer",
+            "dose_number",
+            "date_administered",
+        }
+    ),
+}
+
+
+def _project(rows: list[dict], fields: frozenset[str]) -> list[dict]:
+    return [{k: row[k] for k in fields if k in row} for row in rows]
+
+
 # ── Schemas ──────────────────────────────────────────────────────
-
-
-class ShareTranslateRequest(BaseModel):
-    # No provider fields: the doctor must not be able to choose which
-    # OCR/LLM provider handles their request. Provider selection is the
-    # admin's call (per-share default → system default) so a doctor
-    # cannot route a patient's PHI to a provider the admin didn't intend
-    # (e.g. forcing a cloud LLM when the admin pinned a local one). Any
-    # provider keys an old/hand-crafted client sends are ignored — they
-    # are simply not part of this schema.
-    target_language: str | None = None
 
 
 class RegionBbox(BaseModel):
@@ -120,11 +161,13 @@ class RegionBbox(BaseModel):
 class ShareTranslateRegionRequest(BaseModel):
     page: int = Field(ge=1)
     bbox: RegionBbox
-    # Deliberately NO ocr_provider_id / llm_provider_id here — see
-    # ShareTranslateRequest above. The doctor frames a rectangle and
-    # picks a target language; everything else (which provider runs the
-    # OCR and the translation) is resolved server-side from the admin's
-    # configuration only.
+    # Deliberately NO ocr_provider_id / llm_provider_id here: the doctor
+    # must not be able to choose which OCR/LLM provider handles their
+    # request, or they could route a patient's PHI to a provider the
+    # admin didn't intend (e.g. a cloud LLM when the admin pinned a local
+    # one). The doctor frames a rectangle and picks a target language;
+    # providers are resolved server-side from the admin's configuration
+    # only. Provider keys an old or hand-crafted client sends are ignored.
     target_language: str | None = None
 
 
@@ -222,6 +265,7 @@ async def share_me(
         "translate_rate_limit": headroom,
         "default_translation_language": default_language,
         "allowed_translation_languages": allowed_languages,
+        "region_max_area_fraction": cfg.share.region_max_area_fraction,
     }
 
 
@@ -241,37 +285,34 @@ async def share_document_detail(
     # the original physician for internal use. The structured lab,
     # medication, and vaccination tables, plus the watermarked PDF +
     # summary, are sufficient for an outside doctor's review.
-    lab_results = await get_related_records(db, "lab_results", doc_id)
-    medications = await get_related_records(db, "medications", doc_id)
-    vaccinations = await get_related_records(db, "vaccinations", doc_id)
+    lab_results, medications, vaccinations = [
+        _project(await get_related_records(db, table, doc_id), _DOCTOR_CHILD_FIELDS[table])
+        for table in ("lab_results", "medications", "vaccinations")
+    ]
     sections = await get_document_sections(db, doc_id)
 
-    # Region translations. We strip Chandra/Vision-LLM HTML markup
-    # before serving — the raw ocr_text can be a wall of <div data-bbox=...>
-    # tags that would render unreadably in the doctor's "view original
-    # text" panel. The pipeline's translator stage strips internally
-    # before sending to the LLM but the row itself stores the raw
-    # markup, so we clean on read instead of changing the storage shape.
+    # Region translations made through THIS share only. Rows are keyed by
+    # share so one doctor never sees what another share's doctor framed,
+    # and admin-made rows (share_id NULL) stay on the admin side.
+    #
+    # Only the translation is returned, never ``ocr_text``: the OCR text
+    # is the document's own wording without the watermark. The stored
+    # translation can carry Chandra/Vision-LLM HTML markup, so it is
+    # cleaned on read. ``llm_model`` is not selected (internal model
+    # identifiers), and ``thumbnail_path`` collapses to ``has_thumbnail``
+    # so the on-disk path never leaves the server.
     rt_cursor = await db.execute(
         """SELECT id, page, bbox_x, bbox_y, bbox_w, bbox_h,
-                  ocr_text, translated_text, thumbnail_path,
+                  translated_text, thumbnail_path,
                   target_language, created_at
              FROM region_translations
-            WHERE document_id = ?
+            WHERE document_id = ? AND share_id = ?
             ORDER BY id DESC""",
-        (doc_id,),
+        (doc_id, session["share_id"]),
     )
-    # Don't include llm_model in the doctor surface — the doctor doesn't
-    # need to know which provider the admin configured, and surfacing it
-    # would require revealing internal model identifiers (sometimes
-    # tied to specific deployments). Storage isn't touched; we just
-    # don't SELECT it. ``thumbnail_path`` is collapsed to a boolean
-    # ``has_thumbnail`` so we don't leak the on-disk path.
     region_translations = []
     for r in await rt_cursor.fetchall():
         item = dict(r)
-        if item.get("ocr_text"):
-            item["ocr_text"] = _compact_for_doctor(strip_chandra_markup(item["ocr_text"]))
         if item.get("translated_text"):
             item["translated_text"] = _compact_for_doctor(
                 strip_chandra_markup(item["translated_text"])
@@ -479,8 +520,8 @@ async def share_region_thumbnail(
 
     cursor = await db.execute(
         """SELECT thumbnail_path FROM region_translations
-            WHERE id = ? AND document_id = ?""",
-        (region_id, doc_id),
+            WHERE id = ? AND document_id = ? AND share_id = ?""",
+        (region_id, doc_id, session["share_id"]),
     )
     row = await cursor.fetchone()
     if not row or not row["thumbnail_path"]:
@@ -501,106 +542,6 @@ async def share_region_thumbnail(
     )
 
 
-@router.post("/documents/{doc_id}/translate", deprecated=True)
-async def share_translate(
-    doc_id: int,
-    request: Request,
-    body: ShareTranslateRequest = ShareTranslateRequest(),
-    session: dict = Depends(get_share_session),
-    db: aiosqlite.Connection = Depends(get_db),
-):
-    """DEPRECATED: whole-document translation via the doctor surface.
-
-    Kept for backward compatibility (the e2e test still exercises it)
-    but the doctor UI no longer exposes a button. Use
-    ``/documents/{doc_id}/translate-region`` with a full-page bbox
-    (x=0, y=0, w=1, h=1) instead — that path is rate-limited the same
-    way and lets the doctor pick which page to translate.
-    """
-    cfg = get_config()
-    doc = await _ensure_doc_in_share(db, session["share_id"], doc_id)
-    if not (doc.get("ocr_text") or "").strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Document has not been OCR'd yet, so translation is unavailable.",
-        )
-
-    allowed, retry_after = translate_allowed(
-        session_id=session["id"],
-        share_id=session["share_id"],
-        debounce_seconds=cfg.share.translate_per_session_seconds,
-        per_share_per_hour=cfg.share.translate_per_share_per_hour,
-    )
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Try again in {retry_after}s",
-            headers={"Retry-After": str(retry_after)},
-        )
-
-    queue = getattr(request.app.state, "pipeline_queue", None)
-    if queue is None:
-        raise HTTPException(status_code=503, detail="Pipeline worker not running")
-
-    from asclepius.pipeline.watcher import enqueue_job
-
-    def _first_enabled(items):
-        # SHARE TRUST BOUNDARY: this is fed the system config provider list
-        # only (cfg.llm/ocr.providers) and is NEVER passed a request-derived
-        # ``requested_id`` — the doctor side cannot steer which provider runs.
-        # Falls back to the first provider overall so a model badge is shown.
-        return first_enabled_provider(items) or (items[0] if items else None)
-
-    # Provider resolution is admin-only: per-share default → system
-    # translation default → first-enabled. The doctor cannot influence it.
-    share_row = await share_service.get_share_by_id(db, session["share_id"])
-    share_default_llm = (share_row or {}).get("default_llm_provider_id") or None
-
-    queued_providers: dict[str, str | None] = {}
-    llm_id = share_default_llm or (cfg.llm.translation_provider_id or None)
-    if not llm_id:
-        p = _first_enabled(cfg.llm.providers)
-        llm_id = p.id if p else None
-    if llm_id:
-        queued_providers["llm"] = llm_id
-
-    allowed_languages = list(cfg.llm.translation_allowed_languages) or ["English"]
-    target_language = body.target_language or cfg.llm.translation_target_language or "English"
-    if target_language not in allowed_languages:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Language '{target_language}' is not in the configured allow-list",
-        )
-
-    enqueue_job(
-        queue,
-        "translate",
-        {
-            "doc_id": doc_id,
-            "llm_provider_id": llm_id,
-            "resolved_providers": queued_providers,
-            "target_language": target_language,
-        },
-        priority=0,
-        queued_doc_id=doc_id,
-        queued_label=doc.get("original_filename") or f"doc#{doc_id}",
-        queued_providers=queued_providers,
-    )
-
-    await share_service.write_audit(
-        db,
-        share_id=session["share_id"],
-        action="translate",
-        session_id=session["id"],
-        document_id=doc_id,
-        client_ip=get_client_ip(request),
-        user_agent=request.headers.get("user-agent"),
-        detail={"kind": "full", "target_language": target_language},
-    )
-
-    return {"status": "queued", "document_id": doc_id}
-
-
 @router.post("/documents/{doc_id}/translate-region")
 async def share_translate_region(
     doc_id: int,
@@ -609,12 +550,12 @@ async def share_translate_region(
     session: dict = Depends(get_share_session),
     db: aiosqlite.Connection = Depends(get_db),
 ):
-    """Region translate — same behaviour as the admin endpoint, scoped
-    to the share and rate-limited like ``share_translate``.
+    """Region translate — same pipeline as the admin endpoint, scoped
+    to the share, size-capped and rate-limited.
 
     Provider resolution order (each falls through if missing):
-    1. The body override sent by the doctor's UI.
-    2. The per-share defaults the admin saved at share-creation time.
+    1. The per-share defaults the admin saved at share-creation time.
+    2. The system translation default.
     3. The system's first-enabled provider.
     """
     cfg = get_config()
@@ -623,6 +564,19 @@ async def share_translate_region(
         raise HTTPException(
             status_code=400,
             detail="Document has no file to crop.",
+        )
+
+    # Region size cap: the region path must not double as a way to pull
+    # whole pages of text off a watermarked document. Checked before the
+    # rate limiter so an oversized frame does not cost the doctor a slot.
+    # 422 (not 400/403): a form error, and not counted by fail2ban.
+    max_area = cfg.share.region_max_area_fraction
+    if max_area < 1.0 and body.bbox.w * body.bbox.h > max_area:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Selected region is too large; frame at most {round(max_area * 100)}% of the page."
+            ),
         )
 
     # Pull the share row so we can read the per-share provider defaults.
@@ -690,11 +644,12 @@ async def share_translate_region(
 
     cursor = await db.execute(
         """INSERT INTO region_translations
-              (document_id, page, bbox_x, bbox_y, bbox_w, bbox_h,
+              (document_id, share_id, page, bbox_x, bbox_y, bbox_w, bbox_h,
                ocr_provider_id, llm_provider_id, target_language)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             doc_id,
+            session["share_id"],
             body.page,
             body.bbox.x,
             body.bbox.y,

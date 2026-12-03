@@ -426,6 +426,10 @@ CREATE TABLE IF NOT EXISTS region_translations (
     llm_model TEXT,
     thumbnail_path TEXT,
     target_language TEXT NOT NULL DEFAULT 'English',
+    -- Share whose doctor asked for this row; NULL = made in the admin app.
+    -- The doctor surface only returns rows of the caller's own share.
+    -- (Index on it is created in db/init.py, after the additive column.)
+    share_id INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_region_translations_doc
@@ -572,14 +576,14 @@ CREATE INDEX IF NOT EXISTS idx_invoice_items_document ON invoice_items(document_
 -- be promoted into a normal account session.
 CREATE TABLE IF NOT EXISTS document_shares (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- sha256 of the URL token. Authoritative for lookup; the raw token
-    -- in token_clear is only kept so the admin can re-copy the share URL
-    -- from the dashboard without having to issue a fresh share.
+    -- sha256 of the URL token. Authoritative for lookup; token_clear is
+    -- only kept so the admin can re-copy the share URL from the dashboard
+    -- without having to issue a fresh share.
     token_hash TEXT NOT NULL UNIQUE,
-    -- Plaintext URL token. Same trust level as the rest of the DB — a
-    -- DB read already exposes everything (PHI, audit, sessions), so
-    -- adding the token does not change the threat model materially. Kept
-    -- nullable for legacy rows created before this column existed.
+    -- URL token encrypted under a key derived from the secret key
+    -- (``enc:v1:`` prefix, see share/atrest.py), so a copy of the DB alone
+    -- yields no working link. Nullable for legacy rows created before
+    -- this column existed.
     token_clear TEXT,
     patient_id INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
     created_by_user_id INTEGER NOT NULL REFERENCES users(id),
@@ -607,6 +611,10 @@ CREATE TABLE IF NOT EXISTS document_shares (
     -- (which is per-code). When this reaches share.share_lockout_after_failed
     -- the share is revoked. Reset to 0 on any successful verify.
     consecutive_otp_failures INTEGER NOT NULL DEFAULT 0,
+    -- End of the timed OTP lock (UTC ISO) set every
+    -- share.share_lockout_after_failed failures; NULL = not locked. The
+    -- share is revoked once share.share_revoke_after_failed is reached.
+    otp_locked_until DATETIME,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_document_shares_patient ON document_shares(patient_id);
@@ -622,11 +630,12 @@ CREATE INDEX IF NOT EXISTS idx_document_share_documents_doc ON document_share_do
 CREATE TABLE IF NOT EXISTS document_share_otps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     share_id INTEGER NOT NULL REFERENCES document_shares(id) ON DELETE CASCADE,
-    -- sha256(code). Store nothing about the raw 6 digits.
+    -- HMAC-SHA256(code) under a key derived from the secret key; a plain
+    -- hash of 6 digits would be reversed by trying all 10^6 codes.
     otp_hash TEXT NOT NULL,
-    -- Plaintext code is held briefly here so the admin's audit view can
-    -- read it back to convey to the doctor. NULLed on first verify and
-    -- on TTL sweep. Acceptable risk: only admin sessions can read it.
+    -- Manual delivery only: the code, encrypted (share/atrest.py), held
+    -- briefly so the admin's audit view can read it back to convey to the
+    -- doctor. NULLed on first verify, on lock, and when superseded.
     otp_clear TEXT,
     expires_at DATETIME NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
@@ -636,7 +645,7 @@ CREATE TABLE IF NOT EXISTS document_share_otps (
 CREATE INDEX IF NOT EXISTS idx_document_share_otps_share ON document_share_otps(share_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS document_share_sessions (
-    id TEXT PRIMARY KEY,                    -- random 32-byte URL-safe id
+    id TEXT PRIMARY KEY,                    -- sha256 of the cookie value; the raw value is never stored
     share_id INTEGER NOT NULL REFERENCES document_shares(id) ON DELETE CASCADE,
     expires_at DATETIME NOT NULL,           -- absolute TTL, no sliding refresh
     revoked_at DATETIME,

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 import aiosqlite
 
-from asclepius.share.tokens import generate_session_id, in_minutes, utcnow_iso
+from asclepius.share.tokens import generate_session_id, hash_token, in_minutes, utcnow_iso
 
 # ── Sessions ─────────────────────────────────────────────────────
 
@@ -23,31 +23,43 @@ async def create_session(
     client_ip: str | None,
     user_agent: str | None,
 ) -> tuple[str, str]:
-    """Create a share session row. Returns (session_id, expires_at_iso).
+    """Create a share session row. Returns (cookie_value, expires_at_iso).
+
+    The cookie value is never stored: the row's ``id`` is its SHA-256
+    (``session_row_id``), so a DB read does not yield a usable cookie.
+    Everything server-side (audit rows, rate-limit keys, ``session_tag``)
+    uses the row id; only the cookie carries the raw value.
 
     ``last_seen_at`` defaults to ``CURRENT_TIMESTAMP`` at the schema
     level, so a fresh session starts the idle clock at zero.
     """
-    sid = generate_session_id()
+    raw = generate_session_id()
     expires_at = in_minutes(ttl_minutes)
     await db.execute(
         """INSERT INTO document_share_sessions
               (id, share_id, expires_at, client_ip, user_agent)
            VALUES (?, ?, ?, ?, ?)""",
-        (sid, share_id, expires_at, client_ip, (user_agent or "")[:500] or None),
+        (session_row_id(raw), share_id, expires_at, client_ip, (user_agent or "")[:500] or None),
     )
     await db.commit()
-    return sid, expires_at
+    return raw, expires_at
 
 
-async def get_session(db: aiosqlite.Connection, session_id: str) -> dict | None:
+def session_row_id(cookie_value: str) -> str:
+    """DB id of the session a share cookie value belongs to."""
+    return hash_token(cookie_value)
+
+
+async def get_session(db: aiosqlite.Connection, cookie_value: str) -> dict | None:
+    """Look up a session by the raw cookie value. The returned ``id`` is
+    the row id (hashed), which is what every other helper takes."""
     cursor = await db.execute(
         """SELECT s.*, sh.patient_id, sh.recipient_label, sh.expires_at AS share_expires_at,
                   sh.revoked_at AS share_revoked_at
              FROM document_share_sessions s
              JOIN document_shares sh ON sh.id = s.share_id
             WHERE s.id = ?""",
-        (session_id,),
+        (session_row_id(cookie_value),),
     )
     row = await cursor.fetchone()
     return dict(row) if row else None

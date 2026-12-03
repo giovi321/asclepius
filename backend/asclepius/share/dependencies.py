@@ -83,7 +83,7 @@ async def get_share_session(
     # Best-effort touch: a failure here must not break the request, but
     # losing the bump means the session looks idler than it really is.
     try:
-        await touch_session(db, sid)
+        await touch_session(db, session["id"])
     except Exception:
         pass
     return session

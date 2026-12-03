@@ -63,7 +63,8 @@ if [ "$(id -u)" -eq 0 ]; then
 
     # Ensure the default subdirectories exist even when the host mounted
     # an empty folder, then hand ownership to the unprivileged user.
-    mkdir -p /data/vault/inbox /data/vault/patients /data/vault/unclassified /data/config         /data/share-export /data/share-state
+    mkdir -p /data/vault/inbox /data/vault/patients /data/vault/unclassified /data/config \
+        /data/share-export /data/share-state
     # Chown only if not already owned by the target — avoids an expensive
     # recursive operation on every container start once the vault is
     # populated.
@@ -72,7 +73,8 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
     # share-export and share-state are also mounted into the share
     # container, which runs directly as PUID:PGID and cannot fix them.
-    for sub in /data/config /data/vault /data/vault/inbox /data/vault/patients /data/vault/unclassified                /data/share-export /data/share-state; do
+    for sub in /data/config /data/vault /data/vault/inbox /data/vault/patients /data/vault/unclassified \
+               /data/share-export /data/share-state; do
         if [ -d "$sub" ] && [ "$(stat -c '%u' "$sub")" != "$PUID" ]; then
             chown -R "$PUID:$PGID" "$sub"
         fi

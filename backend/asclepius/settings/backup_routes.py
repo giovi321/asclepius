@@ -75,13 +75,22 @@ async def get_audit_log(
 
 @router.get("/backup")
 async def download_backup(
+    request: Request,
     current_user: dict = Depends(require_role("admin")),
+    db: aiosqlite.Connection = Depends(get_db),
 ):
-    """Download a SQLite backup of the database (admin only)."""
+    """Download a SQLite backup of the database (admin only).
+
+    The snapshot holds every patient's records, so it is written into a
+    fresh 0700 directory as a 0600 file and deleted once the response has
+    been sent. Each download is audited.
+    """
+    import shutil
     import tempfile
     from datetime import datetime
 
     from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
 
     from asclepius.backup.db import snapshot_db
 
@@ -89,18 +98,30 @@ async def download_backup(
     db_path = config.database.path
 
     backup_name = f"asclepius_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite"
-    backup_path = os.path.join(tempfile.gettempdir(), backup_name)
+    work_dir = tempfile.mkdtemp(prefix="asclepius-backup-")  # mode 0700
+    backup_path = os.path.join(work_dir, backup_name)
 
     try:
         snapshot_db(db_path, backup_path)
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Backup failed: {str(e)}")
+        os.chmod(backup_path, 0o600)
+    except Exception:
+        shutil.rmtree(work_dir, ignore_errors=True)
+        logger.exception("On-demand backup failed")
+        raise HTTPException(status_code=500, detail="Backup failed")
 
+    await audit_log(
+        db,
+        current_user["id"],
+        "backup.download",
+        "backup",
+        details={"name": backup_name, "kind": "on_demand"},
+        ip_address=get_client_ip(request),
+    )
     return FileResponse(
         path=backup_path,
         filename=backup_name,
         media_type="application/x-sqlite3",
-        background=None,
+        background=BackgroundTask(shutil.rmtree, work_dir, ignore_errors=True),
     )
 
 
@@ -118,7 +139,9 @@ async def list_scheduled_backups(
 @router.get("/backup/files/{name}")
 async def download_scheduled_backup(
     name: str,
+    request: Request,
     current_user: dict = Depends(require_role("admin")),
+    db: aiosqlite.Connection = Depends(get_db),
 ):
     """Download a single scheduled-backup file (admin only)."""
     from fastapi.responses import FileResponse
@@ -132,6 +155,14 @@ async def download_scheduled_backup(
         raise HTTPException(status_code=404, detail="Backup file not found")
 
     media = "application/gzip" if safe.endswith(".tar.gz") else "application/x-sqlite3"
+    await audit_log(
+        db,
+        current_user["id"],
+        "backup.download",
+        "backup",
+        details={"name": safe, "kind": "scheduled"},
+        ip_address=get_client_ip(request),
+    )
     return FileResponse(path=str(target), filename=safe, media_type=media)
 
 

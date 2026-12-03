@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Python runtime dependencies are pinned in `backend/requirements.txt`,
+  generated from the built image. The Dockerfile and CI install with
+  `-c requirements.txt`, so a rebuild no longer pulls whatever is newest;
+  Dependabot bumps the pins. pip-audit now audits the pinned set.
 - Hardening and low-severity fixes:
   - OIDC login checks the returned `state` against the signed state cookie,
     uses PKCE (S256) and a nonce checked against the ID token (issuer,

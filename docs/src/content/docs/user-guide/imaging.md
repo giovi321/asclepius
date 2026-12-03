@@ -151,20 +151,30 @@ When a DICOM file (or zip bundle) lands in the inbox:
    StudyDescription, InstitutionName, AccessionNumber,
    StudyInstanceUID, SeriesInstanceUID, SeriesNumber.
 4. **Patient match**: an explicit upload-form patient selection wins
-   over heuristic matching against the parsed ``PatientName``.
+   over heuristic matching against the parsed ``PatientName``. Both are
+   limited to patients the uploader may write; a study with no match
+   stays unclassified (``patient_id`` empty, filed under ``unclassified/``).
 5. **Doctor / facility upsert**: the parsed referring physician and
    institution name are upserted into the ``doctors`` and
    ``facilities`` tables; ``imaging_studies.doctor_id`` and
    ``.facility_id`` are linked to those FKs.
 6. **Study folder**: frames are written to
    ``patients/{slug}/{year}/{study-folder}/series-N/`` (peer of regular
-   document files, no ``imaging/`` middle segment).
+   document files, no ``imaging/`` middle segment). The DICOM tags that
+   feed the path are validated first: ``Modality`` must be a plain code
+   (A-Z, 0-9, up to 16 characters), ``StudyDate`` eight digits and
+   ``SeriesNumber`` an integer; anything else becomes ``unknown``, and the
+   final path must resolve inside the vault.
 7. **Document row**: the first frame creates a placeholder
    ``imaging_report`` row with ``file_path=''``; every subsequent frame
    finds it via the deterministic study hash and just bumps counters.
 8. **Bundle members** (DICOMDIR, JPEG previews, etc.) are copied to
    ``patients/{slug}/imaging-bundles/{zip_stem}/`` and surfaced via
    ``GET /api/imaging/{id}/bundle-files``.
+
+Frames are rendered to PNG off the request loop. A frame with more than
+64 megapixels of pixel data is served as raw DICOM instead of being
+decoded, and the PNG output is capped at 64 megapixels.
 
 ### Multi-file studies
 
@@ -174,6 +184,14 @@ sharing a ``StudyInstanceUID`` are grouped into one study;
 into series. Re-uploading the same study is idempotent: a frame that
 already exists at its destination with the same byte size doesn't bump
 ``num_images`` again.
+
+## Access
+
+A study with a patient follows that patient's grants: any grant lets you
+view it, and changing metadata, links or the attached report needs the
+`owner` or `editor` role (or admin). A study with no patient is visible
+only to admins and to the user who uploaded it. Attaching or linking a
+document also checks your access to that document.
 
 ## Data model
 

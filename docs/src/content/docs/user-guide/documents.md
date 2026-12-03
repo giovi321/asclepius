@@ -22,17 +22,20 @@ auto-renamed to `.dcm`, and the rest (DICOMDIR / JPEG previews /
 LOCKFILE / VERSION) is filed under `imaging-bundles/`. Default upload
 cap is 1 GB. See [Imaging](/user-guide/imaging) for the full flow.
 
-Documents appear in the list immediately with `pending` status; the pipeline
-picks them up asynchronously.
+Uploading for a patient needs the `owner` or `editor` role on that patient
+(or admin); the check runs before the file is written. Documents appear in the
+list immediately with `pending` status; the pipeline picks them up
+asynchronously.
 
 ### Duplicate uploads
 
 The upload route SHA-256s every file before insert. If the hash already
 matches an existing document, the just-uploaded copy is deleted from
-disk and the response carries `{status: "duplicate", existing_document_id,
-existing_filename, existing_patient_id}` instead of inserting a new
-row. The web UI shows an info row with a link straight to the existing
-record so you don't have to hunt for it. The pipeline never sees the
+disk and the response carries `{status: "duplicate"}` instead of inserting a new
+row. When you may open the existing document, the response also carries
+`existing_document_id`, `existing_filename` and `existing_patient_id`, and the
+web UI shows an info row with a link straight to it; otherwise it only says
+the file is already in the system. The pipeline never sees the
 duplicate, so there's no wasted OCR / LLM run.
 
 ## Document list
@@ -325,8 +328,10 @@ for accessible patients. Viewers cannot delete.
 ## Moving documents
 
 Reassigning a document to a different patient moves the file on disk to
-the new patient's directory and updates all child records. Only users with
-the `owner` role can move documents.
+the new patient's directory and updates all child records. Moving needs write
+access on the document, the `owner` role on its current patient (when it has
+one) and `owner` or `editor` on the target patient. Admins can move any
+document.
 
 ## Moving files in the file browser
 

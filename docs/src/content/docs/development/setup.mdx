@@ -17,8 +17,10 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 cd backend
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+pip install -c requirements.txt -e ".[dev]"
 ```
+
+`-c requirements.txt` installs the exact versions the Docker image and CI use. See [Dependencies](#dependencies) below.
 
 ### Install Tesseract OCR
 
@@ -48,11 +50,16 @@ cp config/settings.example.yaml config/settings.yaml
 # Create vault directories
 mkdir -p vault/inbox vault/patients vault/unclassified
 
+# Development mode: the placeholder secret key and plain-HTTP cookies
+# are logged as warnings instead of stopping the app, and /docs is served
+export ASCLEPIUS_ENV=development
+export ASCLEPIUS_COOKIE_SECURE=0
+
 # Run with auto-reload
 uvicorn asclepius.main:app --reload --port 8000
 ```
 
-The backend API is available at `http://localhost:8000`.
+The backend API is available at `http://localhost:8000`, with the OpenAPI viewer at `/docs`. Without `ASCLEPIUS_ENV=development` the app runs in production mode and refuses to start with the example secret key. On a fresh database the setup token for the wizard is printed to the backend log.
 
 ## Frontend
 
@@ -185,7 +192,16 @@ docker compose build
 docker compose up -d
 ```
 
-The built frontend is served by FastAPI as static files from `/app/static`.
+The built frontend is served by FastAPI as static files from `/app/static`. A second, share-only build (`dist-share`) is copied to `/app/static-share` and served by the container in share mode. The backend is installed with `pip install -c requirements.txt .`, so the image gets the pinned versions.
+
+## Dependencies
+
+`backend/pyproject.toml` declares minimum versions. `backend/requirements.txt` pins the exact runtime set installed in the image; the Dockerfile and CI install the backend with `-c requirements.txt`, so rebuilds are reproducible.
+
+- Dependabot (`pip`, `/backend`) opens weekly grouped pull requests that bump the pins. Review and merge them like any other change, then rebuild the image
+- To bump a package by hand, edit its pin in `requirements.txt` (and the minimum in `pyproject.toml` if the code needs the new version), rebuild the image and run the test suite
+- To regenerate the whole file, build the image and list `importlib.metadata.distributions()` inside it, excluding asclepius itself, pip and setuptools (the procedure in the header of `requirements.txt`)
+- CI's dependency audit job runs `pip-audit --strict` against `requirements.txt` and `npm audit --omit=dev --audit-level=high` on the frontend. Both are informational for now: a new advisory shows in the job log but does not fail the build
 
 ## Database
 
@@ -214,10 +230,10 @@ pytest
 docker compose up -d --build
 
 # View logs
-docker compose logs -f asclepius
+docker compose logs -f asclepius-core
 
 # Access the container shell
-docker compose exec asclepius bash
+docker compose exec asclepius-core bash
 
 # Check database
 sqlite3 vault/asclepius.sqlite ".tables"

@@ -388,3 +388,41 @@ async def test_secrets_migration_upgrades_legacy_rows(share_app):
     assert clear_otps == 0
     assert revoked is not None
     assert region_share == share_id
+
+
+# ── settings API for the new share keys ─────────────────────────
+
+
+def test_share_hardening_settings_roundtrip(share_app):
+    app, vault, db_path = share_app
+    with TestClient(app) as client:
+        seed = _seed_minimal(db_path, vault)
+        admin = _admin(seed)
+        share = client.get("/api/settings", cookies=admin).json()["share"]
+        assert share["share_lockout_minutes"] == 15
+        assert share["share_revoke_after_failed"] == 10
+        assert share["region_max_area_fraction"] == 0.5
+
+        res = client.patch(
+            "/api/settings",
+            json={
+                "share_lockout_minutes": 30,
+                "share_revoke_after_failed": 6,
+                "share_region_max_area_fraction": 0.3,
+            },
+            cookies=admin,
+            headers=CSRF,
+        )
+        assert res.status_code == 200, res.text
+        share = client.get("/api/settings", cookies=admin).json()["share"]
+        assert share["share_lockout_minutes"] == 30
+        assert share["share_revoke_after_failed"] == 6
+        assert share["region_max_area_fraction"] == 0.3
+
+        for bad in (
+            {"share_region_max_area_fraction": 1.5},
+            {"share_region_max_area_fraction": 0},
+            {"share_lockout_minutes": 0},
+        ):
+            res = client.patch("/api/settings", json=bad, cookies=admin, headers=CSRF)
+            assert res.status_code == 422, (bad, res.text)

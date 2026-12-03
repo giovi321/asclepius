@@ -418,10 +418,13 @@ async def share_audit(
         raise HTTPException(status_code=404, detail="Share not found")
     await _require_admin_or_owner(db, current_user, share["patient_id"])
 
+    from asclepius.share.ingest import get_cursor
+
+    ingested_up_to = await get_cursor(db, "audit")
     async with open_state_db() as state:
         # Rows the share surface wrote that core has not ingested yet come
         # first (newest), so the admin sees doctor actions at once.
-        pending = await share_service.list_pending_state_audit(state, share_id)
+        pending = await share_service.list_pending_state_audit(state, share_id, ingested_up_to)
         active_otp = (
             await share_service.get_active_otp_clear(state, share_id)
             if include_active_otp

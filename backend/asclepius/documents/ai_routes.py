@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from asclepius.auth.session import get_current_user
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
-from asclepius.authz import require_document_access
+from asclepius.authz import require_document_access, require_patient_access
 from asclepius.documents.service import (
     get_document,
     update_document_fields,
@@ -146,7 +146,14 @@ async def edit_document_with_ai(
             status_code=503,
             detail="General LLM is not configured. Set it under Settings → Document Analysis → General.",
         )
-    context = await build_extraction_context(db)
+    # The patient list shown to the LLM, and any patient it picks, is limited
+    # to the charts the caller may write (plus the document's own patient).
+    from asclepius.authz import accessible_patient_ids
+
+    patient_scope = await accessible_patient_ids(db, current_user["id"], write=True)
+    if patient_scope is not None and doc.get("patient_id"):
+        patient_scope = patient_scope | {int(doc["patient_id"])}
+    context = await build_extraction_context(db, patient_scope=patient_scope)
 
     # Build a compact current data summary (only non-null fields)
     current_data = {
@@ -168,7 +175,7 @@ async def edit_document_with_ai(
     prompt = (
         "You are editing a medical document's metadata. The user wants to make changes.\n\n"
         f"Current data: {_json.dumps(current_data)}\n\n"
-        f"Known patients: {_json.dumps([p.get('name','') for p in context.get('patient_list', [])[:20]])}\n\n"
+        f"Known patients: {_json.dumps([p.get('name', '') for p in context.get('patient_list', [])[:20]])}\n\n"
         f'User instruction: "{body.instruction}"\n\n'
         "Return ONLY a JSON object with the fields that should change. Use these field names:\n"
         "- patient_name, doc_type, event_date (YYYY-MM-DD), issued_date (YYYY-MM-DD)\n"
@@ -234,8 +241,10 @@ async def edit_document_with_ai(
     if "patient_name" in changes:
         from asclepius.pipeline.extractor import _match_patient
 
-        patient_id = await _match_patient(db, changes["patient_name"])
-        if patient_id:
+        patient_id = await _match_patient(db, changes["patient_name"], patient_scope)
+        if patient_id and patient_id != doc.get("patient_id"):
+            # LLM output is untrusted: re-check write access on the target.
+            await require_patient_access(db, patient_id, current_user, write=True)
             updates["patient_id"] = patient_id
 
     # Handle doctor change

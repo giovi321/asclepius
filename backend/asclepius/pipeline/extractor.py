@@ -94,14 +94,62 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
-async def build_extraction_context(db: aiosqlite.Connection) -> dict:
-    """Build context dict for LLM extraction prompt."""
+_SCOPE_FROM_DOC = object()
+
+
+async def document_patient_scope(db: aiosqlite.Connection, doc_id: int) -> set[int] | None:
+    """Patients the pipeline may consider for ``doc_id``, or ``None`` (all).
+
+    Bounded by the uploader: the patients they may write (owner/editor
+    grants), plus the document's own patient. ``None`` for admin uploads and
+    for files with no recorded uploader (dropped into the inbox by whoever
+    operates the server). Used for the patient list in extraction prompts,
+    few-shot examples and patient auto-assignment, so document content can
+    neither pull other patients' identifiers into a prompt nor file itself
+    into a chart its uploader cannot write.
+    """
+    from asclepius.authz import accessible_patient_ids
+
+    cursor = await db.execute(
+        "SELECT uploaded_by_user_id, patient_id FROM documents WHERE id = ?", (doc_id,)
+    )
+    row = await cursor.fetchone()
+    if row is None:
+        return set()
+    scope = await accessible_patient_ids(db, row[0], write=True)
+    if scope is not None and row[1]:
+        scope = scope | {int(row[1])}
+    return scope
+
+
+async def build_extraction_context(
+    db: aiosqlite.Connection,
+    doc_id: int | None = None,
+    *,
+    patient_scope=_SCOPE_FROM_DOC,
+) -> dict:
+    """Build context dict for LLM extraction prompt.
+
+    ``patient_scope`` limits the patient list (``None`` = every patient).
+    By default it is derived from ``doc_id`` via :func:`document_patient_scope`;
+    with neither, the list is unrestricted.
+    """
+    if patient_scope is _SCOPE_FROM_DOC:
+        patient_scope = await document_patient_scope(db, doc_id) if doc_id is not None else None
     # Get known patients. DOB + sex are included so the extractor can
     # disambiguate the right patient on multi-name documents and so
     # type-specific prompts (lab ranges, medication doses) see the context
     # they'd normally depend on. The rest of the patient profile is not
     # useful to the LLM and intentionally not stored.
-    cursor = await db.execute("SELECT id, slug, display_name, date_of_birth, sex FROM patients")
+    if patient_scope is None:
+        cursor = await db.execute("SELECT id, slug, display_name, date_of_birth, sex FROM patients")
+    else:
+        ids = sorted(int(i) for i in patient_scope) or [-1]
+        cursor = await db.execute(
+            "SELECT id, slug, display_name, date_of_birth, sex FROM patients "
+            f"WHERE id IN ({','.join('?' * len(ids))})",
+            ids,
+        )
     patients = [
         {
             "id": r[0],
@@ -140,6 +188,7 @@ async def build_extraction_context(db: aiosqlite.Connection) -> dict:
         canonical_language = "English"
 
     return {
+        "patient_scope": patient_scope,
         "patient_list": patients,
         "facility_list": facilities,
         "doctor_list": doctors,
@@ -227,7 +276,7 @@ async def classify_and_extract(
 
     If extraction_override is provided, skip both LLM calls and use that data directly.
     """
-    context = await build_extraction_context(db)
+    context = await build_extraction_context(db, doc_id)
 
     if extraction_override:
         extraction = extraction_override
@@ -237,7 +286,12 @@ async def classify_and_extract(
         try:
             from asclepius.pipeline.few_shot import find_few_shot_examples, format_few_shot_examples
 
-            examples = await find_few_shot_examples(db, ocr_text, current_doc_id=doc_id)
+            examples = await find_few_shot_examples(
+                db,
+                ocr_text,
+                current_doc_id=doc_id,
+                allowed_patient_ids=context.get("patient_scope"),
+            )
             few_shot_str = format_few_shot_examples(examples)
         except Exception:
             logger.debug("Few-shot example retrieval failed (non-fatal)", exc_info=True)
@@ -325,7 +379,7 @@ async def extract_and_store(
     _all_children = {"lab_results", "encounters", "medications", "vaccinations", "invoice_items"}
     _scope = scope if scope is not None else _all_children
     _scoped_run = scope is not None
-    context = await build_extraction_context(db)
+    context = await build_extraction_context(db, doc_id)
     if extraction_override:
         extraction = extraction_override
     else:
@@ -415,7 +469,9 @@ async def extract_and_store(
         # scoped runs because a partial extraction may not even include
         # patient_name, and we don't want a scoped re-extract to
         # accidentally re-assign the patient.
-        patient_id = await _match_patient(db, extraction.get("patient_name"))
+        patient_id = await _match_patient(
+            db, extraction.get("patient_name"), context.get("patient_scope")
+        )
         if patient_id:
             await db.execute(
                 "UPDATE documents SET patient_id = ? WHERE id = ?", (patient_id, doc_id)

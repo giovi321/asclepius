@@ -4,8 +4,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    # Published on loopback unless ASCLEPIUS_HOST_IP names an interface
+    # (e.g. the LAN IP your reverse proxy reaches). 0.0.0.0 exposes the
+    # admin app on every interface of the host.
     ports:
-      - "${ASCLEPIUS_HOST_IP:-0.0.0.0}:${ASCLEPIUS_PORT:-8070}:${ASCLEPIUS_BIND_PORT:-8000}"
+      - "${ASCLEPIUS_HOST_IP:-127.0.0.1}:${ASCLEPIUS_PORT:-8070}:${ASCLEPIUS_BIND_PORT:-8000}"
     volumes:
       - ${ASCLEPIUS_VAULT_PATH:-./vault}:/data/vault
       - ${ASCLEPIUS_DATA_PATH:-./data}:/data/config
@@ -38,21 +41,32 @@ services:
       # admin's origin); set to e.g. ``https://med.example.com`` when
       # admin and doctor live on different hostnames.
       - ASCLEPIUS_SHARE_PUBLIC_URL=${ASCLEPIUS_SHARE_PUBLIC_URL:-}
-      # Trust X-Forwarded-* from any source. Override (e.g. to your
-      # reverse-proxy IP) when the container is reachable from anywhere
-      # other than your trusted proxy.
+      # Trust X-Forwarded-* from any source so X-Forwarded-Proto from the
+      # reverse proxy reaches the app (OIDC callback URLs depend on it).
+      # The client IP is NOT taken from the left of X-Forwarded-For: see
+      # ASCLEPIUS_TRUSTED_PROXY_COUNT. Narrow this to your proxy's IP when
+      # you know it.
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-*}
+      # Reverse proxies in front of the app that append to
+      # X-Forwarded-For (default 1). The client IP used for login rate
+      # limiting and the audit log is that many hops from the right.
+      - ASCLEPIUS_TRUSTED_PROXY_COUNT=${ASCLEPIUS_TRUSTED_PROXY_COUNT:-1}
     restart: unless-stopped
-    # The entrypoint starts as root to fix bind-mount ownership, then
-    # drops to the unprivileged ``asclepius`` user via gosu. We therefore
-    # can't use ``cap_drop: ALL`` or ``no-new-privileges`` without also
-    # pre-chowning the host directories; keeping these commented out
-    # gives a friendly out-of-the-box experience. Re-enable after you
-    # ``chown -R 1000:1000 ./data ./vault`` on the host.
-    # security_opt:
-    #   - no-new-privileges:true
-    # cap_drop:
-    #   - ALL
+    # The entrypoint starts as root only to align the UID/GID and fix
+    # bind-mount ownership, then drops to the unprivileged ``asclepius``
+    # user via gosu, which clears every capability. Keep only what that
+    # prelude needs (chown, writing into a not-yet-chowned dir, setuid /
+    # setgid for gosu) and block privilege regain through setuid binaries.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
 
   # Public-facing share surface. Same image as ``asclepius-core`` and the
   # same SQLite database, but only ``/api/share/*`` and the ``/share/...``
@@ -80,7 +94,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "${ASCLEPIUS_HOST_IP:-0.0.0.0}:${ASCLEPIUS_SHARE_PORT:-8071}:${ASCLEPIUS_BIND_PORT:-8000}"
+      - "${ASCLEPIUS_HOST_IP:-127.0.0.1}:${ASCLEPIUS_SHARE_PORT:-8071}:${ASCLEPIUS_BIND_PORT:-8000}"
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     tmpfs:
@@ -121,6 +135,7 @@ services:
       # report the public origin.
       - ASCLEPIUS_SHARE_PUBLIC_URL=${ASCLEPIUS_SHARE_PUBLIC_URL:-}
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-*}
+      - ASCLEPIUS_TRUSTED_PROXY_COUNT=${ASCLEPIUS_TRUSTED_PROXY_COUNT:-1}
     restart: unless-stopped
     depends_on:
       - asclepius-core

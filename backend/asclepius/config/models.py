@@ -10,6 +10,15 @@ from pydantic import BaseModel
 # startup when running in production mode.
 DEFAULT_SECRET_PLACEHOLDER = "change-me-in-production"
 
+# Secret-key values that ship in the repo (settings example, .env.example)
+# and so are public. Matched case-insensitively, exact or as a substring
+# marker, by the production config check.
+KNOWN_SECRET_PLACEHOLDERS = (
+    DEFAULT_SECRET_PLACEHOLDER,
+    "REPLACE_ME_WITH_A_RANDOM_48_CHAR_STRING",
+)
+SECRET_PLACEHOLDER_MARKERS = ("replace_me", "replace-me", "change-me", "changeme", "change_me")
+
 
 class ServerConfig(BaseModel):
     host: str = "0.0.0.0"
@@ -40,6 +49,13 @@ class ServerConfig(BaseModel):
     # Defends against zip-bomb DoS by capping expansion before extraction
     # writes any member to disk.
     max_zip_uncompressed_bytes: int = 4 * 1024 * 1024 * 1024
+    # Number of reverse proxies in front of the app that append to
+    # ``X-Forwarded-For``. The client IP used for rate limiting and the
+    # audit log is the entry this many hops from the right; entries further
+    # left are client-supplied and ignored. 0 = ignore the header and use
+    # the TCP peer (then also unset uvicorn's FORWARDED_ALLOW_IPS=*).
+    # Env: ASCLEPIUS_TRUSTED_PROXY_COUNT.
+    trusted_proxy_count: int = 1
 
 
 class DatabaseConfig(BaseModel):

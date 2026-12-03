@@ -176,3 +176,102 @@ async def test_m1_other_identity_claiming_bound_username_is_refused(
     q = await _oidc_start(unauthed_client, oidc_idp)
     resp = await unauthed_client.get(f"/api/auth/oidc/callback?code=c&state={q['state'][0]}")
     assert resp.status_code == 403
+
+
+# ── M2: X-Forwarded-For is trusted only for the configured proxy hops ────
+
+
+def test_m2_client_ip_uses_rightmost_trusted_hop():
+    from asclepius.audit.service import client_ip_from
+
+    # One proxy (default): Apache appends the real peer on the right.
+    assert client_ip_from("6.6.6.6, 203.0.113.9", "10.0.0.2", 1) == "203.0.113.9"
+    assert client_ip_from("203.0.113.9", "10.0.0.2", 1) == "203.0.113.9"
+    # Two proxies.
+    assert client_ip_from("6.6.6.6, 203.0.113.9, 10.0.0.5", "10.0.0.2", 2) == "203.0.113.9"
+    # No header, or proxies disabled: the TCP peer.
+    assert client_ip_from(None, "10.0.0.2", 1) == "10.0.0.2"
+    assert client_ip_from("6.6.6.6", "10.0.0.2", 0) == "10.0.0.2"
+
+
+async def test_m2_rotating_forwarded_for_does_not_reset_login_limit(unauthed_client):
+    from asclepius.config import get_config
+
+    attempts = get_config().auth.login_max_attempts
+    for i in range(attempts):
+        resp = await unauthed_client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "wrong-password"},
+            headers={"X-Forwarded-For": f"198.51.100.{i}, 203.0.113.9"},
+        )
+        assert resp.status_code == 401
+    resp = await unauthed_client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": "wrong-password"},
+        headers={"X-Forwarded-For": "198.51.100.250, 203.0.113.9"},
+    )
+    assert resp.status_code == 429
+
+
+# ── M11: secret keys copied from the repo examples are refused ───────────
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "REPLACE_ME_WITH_A_RANDOM_48_CHAR_STRING",
+        "change-me-in-production",
+        "replace_me_with_something_long_enough_1234567890",
+    ],
+)
+def test_m11_placeholder_secret_rejected_in_production(key):
+    from asclepius.config.models import AppConfig
+    from asclepius.config.resolver import _validate_production_config
+
+    cfg = AppConfig()
+    cfg.server.environment = "production"
+    cfg.auth.cookie_secure = True
+    cfg.auth.secret_key = key
+    with pytest.raises(RuntimeError):
+        _validate_production_config(cfg)
+
+
+def test_m11_real_secret_accepted_in_production():
+    import secrets
+
+    from asclepius.config.models import AppConfig
+    from asclepius.config.resolver import _validate_production_config
+
+    cfg = AppConfig()
+    cfg.server.environment = "production"
+    cfg.auth.cookie_secure = True
+    cfg.auth.secret_key = secrets.token_urlsafe(48)
+    _validate_production_config(cfg)
+
+
+# ── X5: core container hardening in docker-compose.yml ───────────────────
+
+
+def _compose():
+    from pathlib import Path
+
+    import yaml
+
+    return yaml.safe_load((Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text())
+
+
+def test_x5_core_drops_capabilities_and_blocks_privilege_regain():
+    core = _compose()["services"]["asclepius-core"]
+    assert "no-new-privileges:true" in core.get("security_opt", [])
+    assert core.get("cap_drop") == ["ALL"]
+    # Only what the root entrypoint prelude needs before gosu drops to UID 1000.
+    assert set(core.get("cap_add", [])) <= {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"}
+
+
+def test_x5_published_ports_default_to_loopback_but_stay_configurable():
+    services = _compose()["services"]
+    for name in ("asclepius-core", "asclepius-share"):
+        for port in services[name]["ports"]:
+            assert port.startswith("${ASCLEPIUS_HOST_IP:-127.0.0.1}:"), port
+        env = services[name]["environment"]
+        assert any(e.startswith("ASCLEPIUS_TRUSTED_PROXY_COUNT=") for e in env)

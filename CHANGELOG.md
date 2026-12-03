@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing a DICOM study that matches no patient failed on fresh installs:
+  `schema.sql` declared `imaging_studies.patient_id` NOT NULL while the
+  ingest stores unclassified studies with a NULL patient. The column is now
+  nullable, and a one-shot startup migration (`imaging_patient_nullable_v1`)
+  rebuilds the table on databases created with the NOT NULL, keeping rows,
+  imaging series, indexes and ids. Databases where the column is already
+  nullable are left untouched.
+
 - The frontend no longer repeats 401, 403 or 404 responses, which the public
   reverse proxy's fail2ban jail counts toward a 6-hour IP ban (10 in 2
   minutes, shared by everyone behind the same NAT). A doctor share page that

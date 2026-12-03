@@ -379,26 +379,6 @@ async def test_h5_crafted_dicom_cannot_write_outside_vault(db, tmp_path, tmp_vau
 # ── H6: imaging studies ────────────────────────────────────────────────
 
 
-async def _allow_null_patient_studies(db_path):
-    """Older databases have a nullable ``imaging_studies.patient_id`` (the
-    DICOM ingest writes NULL for unmatched studies); rebuild the table that
-    way so the NULL-patient branch can be exercised."""
-    async with aiosqlite.connect(db_path) as conn:
-        cur = await conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='imaging_studies'"
-        )
-        ddl = (await cur.fetchone())[0]
-        relaxed = ddl.replace(
-            "patient_id INTEGER NOT NULL REFERENCES patients(id)",
-            "patient_id INTEGER REFERENCES patients(id)",
-        )
-        assert relaxed != ddl
-        await conn.execute("PRAGMA foreign_keys=OFF")
-        await conn.execute("DROP TABLE imaging_studies")
-        await conn.execute(relaxed)
-        await conn.commit()
-
-
 async def _insert_study(db_path, patient_id, document_id):
     return await _exec(
         db_path,
@@ -411,7 +391,6 @@ async def _insert_study(db_path, patient_id, document_id):
 @pytest.mark.asyncio
 async def test_h6_null_patient_study_denied_to_other_users(client, db_path, make_user_client):
     a, _ = await _seed_patients(db_path)
-    await _allow_null_patient_studies(db_path)
     attacker, _uid = await make_user_client("att6", role="viewer", patient_grants={a: "viewer"})
     owner, oid = await make_user_client("own6", role="editor")
     doc = await _insert_doc(db_path, patient_id=None, uploader=oid, file_path="")
@@ -697,15 +676,12 @@ async def test_m4_dicom_patient_name_does_not_file_into_foreign_chart(db, tmp_va
     (inbox / "frame.dcm.user_hint").write_text(str(uid))
 
     config = SimpleNamespace(vault=SimpleNamespace(root_path=str(tmp_vault)))
-    try:
-        await process_dicom(str(frame), config, db)
-    except Exception:
-        # Fresh schemas reject NULL-patient studies; what matters is that
-        # nothing was filed under Bob.
-        pass
+    assert await process_dicom(str(frame), config, db) is not None
     assert not (tmp_vault / "patients" / "bob-secret").exists()
     cur = await db.execute("SELECT COUNT(*) FROM documents WHERE patient_id = 2")
     assert (await cur.fetchone())[0] == 0
+    cur = await db.execute("SELECT patient_id FROM imaging_studies")
+    assert [r[0] for r in await cur.fetchall()] == [None]
 
 
 # ── M6: event_id + edit-with-ai ────────────────────────────────────────

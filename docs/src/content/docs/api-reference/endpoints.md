@@ -2,7 +2,9 @@
 title: "API Endpoints"
 ---
 
-All endpoints require authentication unless noted. Base prefix: `/api`
+All endpoints require authentication unless noted. Base prefix: `/api`. "Admin" in the Auth column means the global `admin` user role; "Yes" means any signed-in user, with patient-level checks inside the handler (see [Authentication → Authorization](../authentication/#authorization)).
+
+The generated OpenAPI schema and its viewers (`/openapi.json`, `/docs`, `/redoc`) are served only by `asclepius-core` with `ASCLEPIUS_ENV=development`. In production and in the share container they return 404.
 
 ## Health check
 
@@ -31,13 +33,13 @@ All endpoints require authentication unless noted. Base prefix: `/api`
 }
 ```
 
-`setup_token` is required (403 when wrong). Only `username`, `password`, `setup_token` and `patient_name` are required. All other fields are optional. On success, a session cookie is set so the user is automatically logged in.
+`setup_token` is required (403 when wrong). The password must have at least `auth.min_password_length` characters (default 12). The admin row is inserted only while the `users` table is empty, inside one write transaction, so two concurrent requests cannot both create an admin; the loser gets 400. Only `username`, `password`, `setup_token` and `patient_name` are required. All other fields are optional. On success, a session cookie is set so the user is automatically logged in.
 
 ## Authentication
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/auth/login` | No | Login with username/password |
+| `POST` | `/api/auth/login` | No | Login with username/password. 429 after `auth.login_max_attempts` failures (default 5) for the same client IP and username within `auth.login_window_seconds` (default 300) |
 | `POST` | `/api/auth/logout` | Yes | Logout (clear session) |
 | `GET` | `/api/auth/me` | Yes | Get current user with patient access |
 | `GET` | `/api/auth/oidc/enabled` | No | Check if OIDC is enabled |
@@ -61,12 +63,12 @@ All endpoints require authentication unless noted. Base prefix: `/api`
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/documents` | Yes | List documents (filterable) |
-| `POST` | `/api/documents/upload` | Yes | Upload a document file. Hashes the upload before insert; on a SHA-256 match, deletes the just-uploaded copy and returns `{filename, status: "duplicate", existing_document_id, existing_filename, existing_patient_id, message}` instead of inserting a duplicate row. |
+| `POST` | `/api/documents/upload` | Yes | Upload a document file. With `patient_id`, the caller needs owner/editor on that patient (or admin), checked before anything is written; `event_id` requires `patient_id` and must belong to that patient. Hashes the upload before insert; on a SHA-256 match, deletes the just-uploaded copy and returns `{filename, status: "duplicate", message}`, plus `existing_document_id`, `existing_filename` and `existing_patient_id` only when the caller may open the existing document. |
 | `GET` | `/api/documents/{id}` | Yes | Get document with all related data |
 | `GET` | `/api/documents/{id}/file` | Yes | Download/serve the document file |
 | `PATCH` | `/api/documents/{id}` | Yes | Update document metadata |
 | `DELETE` | `/api/documents/{id}` | Yes | Delete document and file |
-| `POST` | `/api/documents/{id}/move` | Yes | Reassign document to another patient |
+| `POST` | `/api/documents/{id}/move` | Yes | Reassign document to another patient. Needs write access on the document, `owner` on its current patient (when it has one) and owner/editor on the target patient; admins bypass |
 | `POST` | `/api/documents/{id}/reprocess` | Yes | Re-run OCR and/or LLM extraction. Enqueues onto the same single-threaded pipeline worker as inbox uploads at priority 0, so the click jumps ahead of pending uploads but still serialises against any in-flight job. |
 | `POST` | `/api/documents/{id}/translate` | Yes | Queue an on-demand English translation of the document body. Reuses cached `ocr_text` (does not re-run OCR), runs through the `translation_en` prompt, persists to `documents.ocr_text_en`. Body: `{llm_provider_id?: string}`. Enqueues a `translate` job at priority 0. |
 | `POST` | `/api/documents/{id}/translate-region` | Yes | Queue OCR + translation of a user-selected rectangle on one PDF page. Pre-allocates a `region_translations` row (so the UI shows a placeholder card immediately) and enqueues a `translate_region` job. Body: `{page: int (1-based), bbox: {x, y, w, h} (normalized [0,1]), ocr_provider_id?: string, llm_provider_id?: string}`. Returns `{status: "queued", document_id, region_id}`. |
@@ -78,7 +80,7 @@ All endpoints require authentication unless noted. Base prefix: `/api`
 | `POST` | `/api/documents/{id}/generate-filename` | Yes | Get an AI-suggested `{suggested_filename}` (does not rename) |
 | `POST` | `/api/documents/{id}/rename` | Yes | Rename on disk + DB; auto-disambiguates on collision (`-2`, `-3`, …) |
 | `GET` | `/api/documents/{id}/find-candidates` | Yes | Walk the vault for files matching this document's ``original_filename``. Returns vault-relative paths. Used by the document detail page to recover from a broken ``file_path``. |
-| `POST` | `/api/documents/{id}/relink` | Yes | Repoint a document at an existing vault file (``{"vault_path": "..."}``). Updates ``file_path`` + ``file_size``; does NOT re-run the pipeline. |
+| `POST` | `/api/documents/{id}/relink` | Yes | Repoint a document at an existing vault file (``{"vault_path": "..."}``). Updates ``file_path`` + ``file_size``; does NOT re-run the pipeline. Non-admins may only pick files under the document's own patient or uploader folders, the same bound as `replace-file` and `find-candidates`. |
 | `POST` | `/api/documents/{id}/replace-file` | Yes | Multipart upload of a replacement file. Lands in the document's organised folder (``patients/{slug}/{year}/...``), updates ``file_path``. Extension is locked to the original. Does NOT re-run the pipeline. |
 | `POST` | `/api/documents/{id}/link` | Yes | Link to another document |
 | `GET` | `/api/documents/{id}/links` | Yes | Get all document links |
@@ -183,7 +185,7 @@ Stage values: `ocr`, `vision_extraction`, `llm_extraction`, `page_classification
 | `GET` | `/api/events/{id}` | Yes | Get event with linked documents |
 | `POST` | `/api/events` | Yes | Create a new event |
 | `PATCH` | `/api/events/{id}` | Yes | Update event fields |
-| `DELETE` | `/api/events/{id}` | Yes | Delete event (unlinks documents). Pass `?delete_documents=true` to also delete linked documents |
+| `DELETE` | `/api/events/{id}` | Yes | Delete event (unlinks documents). Pass `?delete_documents=true` to also delete linked documents; write access is checked on every linked document first and each one goes through the regular document delete |
 | `POST` | `/api/events/{id}/link` | Yes | Link a document to the event |
 | `DELETE` | `/api/events/{id}/link/{doc_id}` | Yes | Unlink a document from the event |
 | `POST` | `/api/events/suggest-for-document/{doc_id}` | Yes | AI-suggest event for a document |
@@ -256,7 +258,7 @@ The list response shape mirrors `/api/documents`:
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `POST` | `/api/chat` | Yes | Send a chat message (RAG) |
+| `POST` | `/api/chat` | Yes | Send a chat message. Rate-limited per user: 10 per minute and 300 per day, then 429. The model's SQL runs in a read-only, patient-scoped sandbox (see [Chat](../../user-guide/chat/#how-it-works)) |
 | `GET` | `/api/chat/history` | Yes | Get chat history |
 | `DELETE` | `/api/chat/history` | Yes | Clear chat history |
 
@@ -336,21 +338,21 @@ The `processing` / `processing_step` / `processing_pages` fields are kept popula
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/settings` | Yes | Get all settings |
-| `PATCH` | `/api/settings` | Yes | Update settings (persisted to YAML) |
-| `GET` | `/api/settings/llm-providers` | Yes | List LLM providers |
-| `PUT` | `/api/settings/llm-providers` | Yes | Update LLM providers |
-| `GET` | `/api/settings/ocr-providers` | Yes | List OCR providers |
-| `PUT` | `/api/settings/ocr-providers` | Yes | Update OCR providers |
-| `GET` | `/api/settings/vision-providers` | Yes | List Vision-LLM providers |
-| `PUT` | `/api/settings/vision-providers` | Yes | Update Vision-LLM providers |
-| `GET` | `/api/settings/credentials` | Yes | List shared credentials (URL, API key, concurrency, retry policy) |
-| `PUT` | `/api/settings/credentials` | Yes | Update shared credentials |
-| `GET` | `/api/settings/general-llm` | Yes | Get the General-LLM config (chat, auto-merge, AI edit, event extraction, link suggestion) |
-| `PUT` | `/api/settings/general-llm` | Yes | Update the General-LLM config |
-| `POST` | `/api/settings/test-llm-provider` | Yes | Test an LLM provider connection |
-| `POST` | `/api/settings/test-ocr-provider` | Yes | Test an OCR provider connection |
-| `POST` | `/api/settings/test-vision-provider` | Yes | Test a Vision-LLM provider with a tiny image round-trip |
+| `GET` | `/api/settings` | Yes | Get all settings. Non-admins get only `{smtp: {enabled}}` |
+| `PATCH` | `/api/settings` | Admin | Update settings (persisted to YAML) |
+| `GET` | `/api/settings/llm-providers` | Yes | List LLM providers. Non-admins get only the picker fields (id, name, model) |
+| `PUT` | `/api/settings/llm-providers` | Admin | Update LLM providers |
+| `GET` | `/api/settings/ocr-providers` | Yes | List OCR providers. Non-admins get only the picker fields |
+| `PUT` | `/api/settings/ocr-providers` | Admin | Update OCR providers |
+| `GET` | `/api/settings/vision-providers` | Yes | List Vision-LLM providers. Non-admins get only the picker fields |
+| `PUT` | `/api/settings/vision-providers` | Admin | Update Vision-LLM providers |
+| `GET` | `/api/settings/credentials` | Admin | List shared credentials (URL, API key, concurrency, retry policy) |
+| `PUT` | `/api/settings/credentials` | Admin | Update shared credentials |
+| `GET` | `/api/settings/general-llm` | Admin | Get the General-LLM config (chat, auto-merge, AI edit, event extraction, link suggestion) |
+| `PUT` | `/api/settings/general-llm` | Admin | Update the General-LLM config |
+| `POST` | `/api/settings/test-llm-provider` | Admin | Test an LLM provider connection |
+| `POST` | `/api/settings/test-ocr-provider` | Admin | Test an OCR provider connection |
+| `POST` | `/api/settings/test-vision-provider` | Admin | Test a Vision-LLM provider with a tiny image round-trip |
 | `POST` | `/api/settings/smtp/test` | Admin | Send a fixed diagnostic email via current SMTP settings. Body: `{to: "you@example.com"}`. Returns `{"ok": true}` on success, 400 when SMTP is disabled, 502 with `detail: "SMTP test failed: <ExceptionClass>"` on transport failure. The raw SMTP response is **never** returned — only the underlying exception's class name surfaces, so attacker-controlled bytes echoed back by the server cannot pollute logs or UI. Writes `settings.smtp_test` to the audit log with `details.to_domain` (domain only — local-part redacted) and `details.ok`. |
 | `GET` | `/api/settings/logs` | Admin | Recent log lines (tail) |
 | `GET` | `/api/settings/audit-log` | Admin | Structured audit-log entries |
@@ -364,7 +366,7 @@ All three test endpoints accept the same request body:
 { "provider": { "id": "ollama-x", "type": "ollama", ... } }   // test an inline, possibly unsaved entry
 ```
 
-The inline `provider` form is what the UI uses so the **Test Connection** button works with unsaved edits. Secret fields (`api_key`, `remote_api_key`, etc.) left blank are merged from the saved entry with the same `id` if one exists.
+The inline `provider` form is what the UI uses so the **Test Connection** button works with unsaved edits. Secret fields (`api_key`, `remote_api_key`, etc.) left blank are merged from the saved entry with the same `id` only when the URL is unchanged; a changed URL needs the key typed again, and a shared credential's key is never sent to an inline URL. Base URLs must be `http` or `https` and may not point at link-local, cloud-metadata, multicast or reserved addresses (LAN and loopback addresses are allowed). Errors report the HTTP status or exception class only, never the remote response body.
 
 ### Settings update fields
 
@@ -386,9 +388,11 @@ Sent to `PATCH /api/settings`. Any subset of these may be included in a single r
 
 **SMTP:** `smtp_enabled`, `smtp_host`, `smtp_port`, `smtp_username`, `smtp_password`, `smtp_use_tls`, `smtp_use_starttls`, `smtp_from_address`, `smtp_from_name`, `smtp_timeout_seconds`. The password is write-only: the GET response carries `has_password: bool` instead of the actual value, and an empty `smtp_password` in a PATCH is treated as "do not touch" rather than "clear" (see `useSettingsSave` in the frontend; mirrors the OIDC client-secret pattern). Override the password via the `ASCLEPIUS_SMTP_PASSWORD` env var to keep it out of `settings.yaml` entirely.
 
-**Share — email OTP knobs:** `share_email_otp_subject`, `share_email_otp_body`, `share_lockout_after_failed`, `share_email_otp_daily_cap`, `share_email_otp_resend_cooldown_seconds`. See [Doctor shares → Email template](../../admin-guide/doctor-shares/#email-template) and [Configuration knobs](../../admin-guide/doctor-shares/#configuration-knobs).
+**Share — email OTP and lockout knobs:** `share_email_otp_subject`, `share_email_otp_body`, `share_lockout_after_failed`, `share_lockout_minutes` (1 to 1440), `share_revoke_after_failed` (1 to 100), `share_region_max_area_fraction` (above 0, up to 1.0), `share_email_otp_daily_cap`, `share_email_otp_resend_cooldown_seconds`. See [Doctor shares → Email template](../../admin-guide/doctor-shares/#email-template) and [Configuration knobs](../../admin-guide/doctor-shares/#configuration-knobs).
 
 **Share — region-translation hardening:** `share_max_translation_chars` (default `50000`), `share_translation_max_expansion_ratio` (default `10.0`), `share_translation_audit_enabled` (default `true`). Bound the blast radius of a successful prompt-injection: oversized output is truncated, runaway-expansion output is rejected, and every completion writes a `translate_region_done` audit row with the OCR-input SHA-256 + length stats for admin spot-checking.
+
+`PATCH /api/settings` returns only the names of the keys it changed, never their values. Changing `smtp_host`, `oidc_provider_url` or `ocr_remote_url` without sending the matching password, client secret or key again is refused, so a stored secret cannot be redirected to a new host.
 
 For the provider lists themselves (`llm.providers`, `ocr.providers`, `vision.providers`) and the shared credential list (`credentials[]`), use the dedicated `PUT /api/settings/{llm|ocr|vision}-providers` and `PUT /api/settings/credentials` endpoints, each accepts the full ordered array and replaces the existing list. Fields with empty `api_key` are preserved from the previous value, so you never need to re-enter secrets when reordering.
 
@@ -396,9 +400,9 @@ For the provider lists themselves (`llm.providers`, `ocr.providers`, `vision.pro
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/settings/prompts` | Yes | List all prompts with current values |
-| `PUT` | `/api/settings/prompts/{key}` | Yes | Update a prompt |
-| `DELETE` | `/api/settings/prompts/{key}` | Yes | Reset prompt to default |
+| `GET` | `/api/settings/prompts` | Admin | List all prompts with current values |
+| `PUT` | `/api/settings/prompts/{key}` | Admin | Update a prompt |
+| `DELETE` | `/api/settings/prompts/{key}` | Admin | Reset prompt to default |
 
 **Prompt keys:** `classification`, `vision_extraction`, `extraction_lab_test`, `extraction_specialist_report`, `extraction_prescription`, `extraction_invoice`, `extraction_discharge`, `extraction_imaging_report`, `extraction_surgical_report`, `extraction_vaccination`, `document_edit`, `sql_generation`, `chat_system`, `link_suggestion`, `page_classification`
 
@@ -406,19 +410,23 @@ For the provider lists themselves (`llm.providers`, `ocr.providers`, `vision.pro
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/settings/backup` | Yes | Download SQLite backup file |
+| `GET` | `/api/settings/backup` | Admin | Download a SQLite snapshot. Written to a private temporary file that is deleted after the response; each download is audited as `backup.download` |
+| `GET` | `/api/settings/backup/files` | Admin | List scheduled-backup files |
+| `GET` | `/api/settings/backup/files/{name}` | Admin | Download one scheduled-backup file |
+| `DELETE` | `/api/settings/backup/files/{name}` | Admin | Delete one scheduled-backup file |
+| `POST` | `/api/settings/backup/run` | Admin | Run the configured backup job now |
 
 ## Users
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/api/settings/users` | Yes | List all users |
-| `POST` | `/api/settings/users` | Yes | Create a user |
-| `PATCH` | `/api/settings/users/{id}` | Yes | Update user (display_name, password) |
-| `DELETE` | `/api/settings/users/{id}` | Yes | Delete a user |
-| `GET` | `/api/settings/users/{id}/access` | Yes | Get user's patient access |
-| `POST` | `/api/settings/users/{id}/access` | Yes | Grant patient access |
-| `DELETE` | `/api/settings/users/{id}/access/{patient_id}` | Yes | Revoke patient access |
+| `GET` | `/api/settings/users` | Admin | List all users |
+| `POST` | `/api/settings/users` | Admin | Create a user |
+| `PATCH` | `/api/settings/users/{id}` | Admin | Update user (display_name, password, role). A password or role change revokes that user's sessions, except the admin's own current session |
+| `DELETE` | `/api/settings/users/{id}` | Admin | Delete a user |
+| `GET` | `/api/settings/users/{id}/access` | Yes | Get user's patient access (admin, or the user themselves) |
+| `POST` | `/api/settings/users/{id}/access` | Admin | Grant patient access |
+| `DELETE` | `/api/settings/users/{id}/access/{patient_id}` | Admin | Revoke patient access |
 
 ## Doctor shares (admin)
 
@@ -448,11 +456,12 @@ The audit log records these `action` strings:
 - `otp_email_failed` — SMTP rejected the send (`detail.cause` carries the exception class name; the raw SMTP response is never logged)
 - `otp_email_rate_limited` — request rejected by the per-share daily cap or the resend cooldown (`detail.reason` is `daily_cap`)
 - `otp_verify_ok` / `otp_verify_fail` — OTP verification outcome
-- `share.locked` — share auto-revoked after `share.share_lockout_after_failed` consecutive verify failures (`detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email`; `detail.failures` carries the counter value at lockout)
+- `share.otp_locked` — OTP flow locked for `share.share_lockout_minutes` after every `share.share_lockout_after_failed` consecutive verify failures (`detail` carries `reason`, `failures` and `locked_until`)
+- `share.locked` — share auto-revoked after `share.share_revoke_after_failed` consecutive verify failures (`detail.reason` is `otp_brute_force_manual` or `otp_brute_force_email`; `detail.failures` carries the counter value)
 - `translate_region_done` — region translation finished (worker-emitted). `detail` carries `{kind: "region", region_id, ocr_sha256, ocr_len, translated_len, llm_model, target_language, truncated, rejected?}`. The `rejected` field is `"ratio"` when the expansion-ratio guard fired. Disable with `share.translation_audit_enabled=false`.
 - `view_doc` — doctor opened a document
 - `view_file` — doctor fetched the watermarked PDF bytes
-- `translate` — doctor queued a region or full-page translation
+- `translate` — doctor queued a region translation
 - `logout` / `session_expired` — session ended on the doctor's side
 - `share.session.revoke` — admin force-killed an active session
 - `share.queue.drop` — admin dropped a queued waiter
@@ -468,7 +477,7 @@ cookie — share auth and admin auth are entirely isolated.
 |--------|------|------|-------------|
 | `GET` | `/api/share/{token}/info` | Token | Returns `{delivery: "manual" \| "email"}` so the doctor's landing/verify pages can show the right copy ("we will email you a code" vs "your contact will tell you the code"). The recipient address is **never** returned — not even masked — so a leaked URL cannot expose the doctor's mailbox via this endpoint. For invalid or revoked tokens this returns the same shape as a valid manual share (`{"delivery": "manual"}`), so the only thing the endpoint reveals about token validity is whether it resolves to an *email* share. |
 | `POST` | `/api/share/{token}/request-otp` | Token | Issue a fresh OTP for the share token. Returns 204 for a valid token (and for an invalid one — the body never reveals whether the token is valid, so an attacker cannot enumerate). For email-delivery shares this also dispatches the OTP via SMTP to the recipient stored on the share. Possible non-204 responses on email shares: 429 (per-IP cap / per-share resend cooldown / per-share daily cap), 502 (SMTP failed to deliver — the doctor's UI tells them to ask the practice for manual delivery). |
-| `POST` | `/api/share/{token}/verify-otp` | Token + OTP | Body: `{code: "123456"}`. On success either sets the `asclepius_share` cookie and returns 200 `{status: "active"}`, or sets the `asclepius_share_queue` cookie and returns 202 `{status: "queued", queue_expires_at}` when another device already holds the slot. 401 on bad code; 429 when the per-IP rate limit fires. After `share.share_lockout_after_failed` consecutive failures on the same share (default 3) the share itself is revoked — subsequent verifies still return 401 (no token-validity leak), but the share is inert. |
+| `POST` | `/api/share/{token}/verify-otp` | Token + OTP | Body: `{code: "123456"}`. On success either sets the `asclepius_share` cookie and returns 200 `{status: "active"}`, or sets the `asclepius_share_queue` cookie and returns 202 `{status: "queued", queue_expires_at}` when another device already holds the slot. 401 on bad code; 429 when the per-IP rate limit fires. Every `share.share_lockout_after_failed` consecutive failures on the same share (default 3) lock `request-otp` and `verify-otp` for `share.share_lockout_minutes` (default 15): both answer 429 with `Retry-After`. At `share.share_revoke_after_failed` failures (default 10) the share is revoked; verifies then return 401 like any invalid token. |
 | `POST` | `/api/share/claim` | Queue cookie | Polled by a queued waiter every 5s. Returns `{status: "active"}` (and sets the session cookie) when the slot freed up, `{status: "queued", queue_expires_at}` while still waiting, or 410 when the queue token expired or the share was revoked. |
 | `DELETE` | `/api/share/queue` | Queue cookie | Explicit cancel from the waiting page. Drops the queue entry and clears the cookie. 204. |
 | `POST` | `/api/share/heartbeat` | Session cookie | Keepalive — bumps `last_seen_at` so the idle clock resets while the doctor is reading. Always 200 with `{"active": bool}`; `false` when there is no live session (missing, revoked, idle or expired). Never 4xx. |
@@ -483,8 +492,7 @@ Same `/api/share` prefix; requires a valid `asclepius_share` cookie.
 | `GET` | `/api/share/me` | Dashboard payload: patient name, document list, recipient label, session expiry, allowed translation languages, default language. |
 | `GET` | `/api/share/documents/{doc_id}` | Document detail (same JOIN shape the admin sees, minus encounter notes which are deliberately hidden). |
 | `GET` | `/api/share/documents/{doc_id}/file` | Watermarked PDF/image bytes. Fresh watermark on every request with the recipient's name + UTC timestamp. `Cache-Control: no-store`. |
-| `POST` | `/api/share/documents/{doc_id}/translate-region` | Body: `{page, bbox: {x, y, w, h}, target_language?, ocr_provider_id?, llm_provider_id?}`. Pre-allocates a `region_translations` row, enqueues a `translate_region` job. Rate-limited per session (debounce) and per share (rolling-hour cap). |
-| `POST` | `/api/share/documents/{doc_id}/translate` | Deprecated whole-document variant kept for the e2e test only; the doctor UI no longer exposes a button. |
+| `POST` | `/api/share/documents/{doc_id}/translate-region` | Body: `{page, bbox: {x, y, w, h}, target_language?, ocr_provider_id?, llm_provider_id?}`. Pre-allocates a `region_translations` row tied to the share, enqueues a `translate_region` job. A `bbox` larger than `share.region_max_area_fraction` of the page gets 422. Rate-limited per session (debounce) and per share (rolling-hour cap). There is no whole-document translate on the share surface. |
 | `GET` | `/api/share/documents/{doc_id}/region-translations/{region_id}/thumbnail` | Cropped PNG thumbnail of a region translation. |
 
 ## Vault file browser

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && vite build -c vite.share.config.ts",
     "preview": "vite preview",
     "lint": "eslint .",
     "test": "vitest run",

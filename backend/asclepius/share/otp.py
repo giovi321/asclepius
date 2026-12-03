@@ -8,12 +8,13 @@ atomic or change the attempt logic here — that is a separate change.
 from __future__ import annotations
 
 import hmac
+from datetime import datetime
 
 import aiosqlite
 
+from asclepius.share.atrest import decrypt_secret, encrypt_secret, otp_digest
 from asclepius.share.tokens import (
     generate_otp_code,
-    hash_token,
     in_minutes,
     utcnow_iso,
 )
@@ -67,10 +68,13 @@ async def issue_otp(
     pending code is ever live — prevents accidental verification of a
     code the admin already discarded.
 
-    When ``delivery == 'email'`` the plaintext code is NOT persisted in
+    When ``delivery == 'email'`` the code is NOT persisted in
     ``otp_clear`` — the doctor receives it by mail and the admin's
     read-back path (``/active-otp``) returns ``None``. Closes the
-    "rogue admin reads the OTP they just emailed" hole.
+    "rogue admin reads the OTP they just emailed" hole. For manual
+    delivery ``otp_clear`` holds the code encrypted (see ``atrest``),
+    and ``otp_hash`` is a keyed hash, so a copy of the DB alone yields
+    neither the code nor a cheap way to brute-force it.
 
     When ``cooldown_seconds > 0`` and the previous OTP for this share
     is younger than that threshold, raises :class:`OtpCooldownError`.
@@ -89,12 +93,12 @@ async def issue_otp(
         (share_id,),
     )
     code = generate_otp_code()
-    stored_clear: str | None = None if delivery == "email" else code
+    stored_clear: str | None = None if delivery == "email" else encrypt_secret(code)
     await db.execute(
         """INSERT INTO document_share_otps
               (share_id, otp_hash, otp_clear, expires_at)
            VALUES (?, ?, ?, ?)""",
-        (share_id, hash_token(code), stored_clear, in_minutes(ttl_minutes)),
+        (share_id, otp_digest(code), stored_clear, in_minutes(ttl_minutes)),
     )
     await db.commit()
     return code
@@ -106,9 +110,10 @@ async def issue_otp(
 async def bump_consecutive_failures(db: aiosqlite.Connection, share_id: int) -> int:
     """Increment the per-share failure counter and return the new value.
 
-    Used by the verify-OTP path to drive the share-level lockout: when
-    the counter hits ``share.share_lockout_after_failed`` the caller
-    revokes the share.
+    Used by the verify-OTP path to drive the share-level lockout: every
+    ``share.share_lockout_after_failed`` failures the caller locks the
+    share for a while, and at ``share.share_revoke_after_failed`` it
+    revokes it.
     """
     await db.execute(
         """UPDATE document_shares
@@ -126,14 +131,50 @@ async def bump_consecutive_failures(db: aiosqlite.Connection, share_id: int) -> 
 
 
 async def reset_consecutive_failures(db: aiosqlite.Connection, share_id: int) -> None:
-    """Zero the per-share failure counter — call on successful verify."""
+    """Zero the per-share failure counter and clear any timed lock — call
+    on successful verify."""
     await db.execute(
         """UPDATE document_shares
-              SET consecutive_otp_failures = 0
-            WHERE id = ? AND consecutive_otp_failures != 0""",
+              SET consecutive_otp_failures = 0, otp_locked_until = NULL
+            WHERE id = ?
+              AND (consecutive_otp_failures != 0 OR otp_locked_until IS NOT NULL)""",
         (share_id,),
     )
     await db.commit()
+
+
+async def lock_share_otp(db: aiosqlite.Connection, share_id: int, minutes: int) -> str:
+    """Lock OTP request/verify on a share for ``minutes``. Returns the
+    lock expiry (UTC ISO, same format as the other share timestamps).
+
+    Any pending code is burned so a lock cannot be waited out with the
+    same code still live.
+    """
+    until = in_minutes(minutes)
+    await db.execute(
+        "UPDATE document_shares SET otp_locked_until = ? WHERE id = ?",
+        (until, share_id),
+    )
+    await db.execute(
+        """UPDATE document_share_otps
+              SET consumed_at = CURRENT_TIMESTAMP, otp_clear = NULL
+            WHERE share_id = ? AND consumed_at IS NULL""",
+        (share_id,),
+    )
+    await db.commit()
+    return until
+
+
+def otp_lock_remaining_seconds(share: dict) -> int:
+    """Seconds left on a share's timed OTP lock, 0 when not locked."""
+    until = share.get("otp_locked_until")
+    if not until:
+        return 0
+    try:
+        remaining = datetime.fromisoformat(str(until)) - datetime.fromisoformat(utcnow_iso())
+    except ValueError:
+        return 0
+    return max(0, int(remaining.total_seconds()))
 
 
 async def count_email_otps_today(db: aiosqlite.Connection, share_id: int) -> int:
@@ -200,7 +241,7 @@ async def verify_otp(
     )
     await db.commit()
 
-    if not hmac.compare_digest(hash_token(code), otp_hash):
+    if not hmac.compare_digest(otp_digest(code), otp_hash):
         return False
 
     await db.execute(
@@ -230,8 +271,11 @@ async def get_active_otp_clear(db: aiosqlite.Connection, share_id: int) -> dict 
     row = await cursor.fetchone()
     if not row:
         return None
+    code = decrypt_secret(row[0])
+    if code is None:
+        return None
     return {
-        "code": row[0],
+        "code": code,
         "expires_at": row[1],
         "attempts": row[2],
     }

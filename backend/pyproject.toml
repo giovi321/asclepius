@@ -26,6 +26,7 @@ dependencies = [
     "pillow>=13.0.0",
     "python-magic>=0.4.27",
     "authlib>=1.9.10",
+    "cryptography>=46.0.0",
     "numpy>=2.5.5",
     "rapidfuzz>=3.14.6",
     "aiosmtplib>=5.1.3",

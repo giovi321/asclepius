@@ -54,10 +54,26 @@ services:
     # cap_drop:
     #   - ALL
 
-  # Public-facing share surface. Same image as ``asclepius-core``, same vault
-  # and SQLite database (bind-mounted), but only ``/api/share/*`` and the
-  # ``/share/...`` SPA paths are reachable. Bind this port behind your TLS
-  # reverse proxy (nginx/traefik) and keep ``asclepius-core`` on the LAN.
+  # Public-facing share surface. Same image as ``asclepius-core`` and the
+  # same SQLite database, but only ``/api/share/*`` and the ``/share/...``
+  # SPA paths are reachable, and it serves the share-only frontend build.
+  # Bind this port behind your TLS reverse proxy (nginx/traefik/apache)
+  # and keep ``asclepius-core`` on the LAN.
+  #
+  # Hardened because it is the internet-facing service:
+  #   - runs directly as ${PUID}:${PGID} (no root entrypoint, no gosu), so
+  #     ``cap_drop: ALL`` + ``no-new-privileges`` work without exceptions.
+  #     The host data/vault dirs must already belong to that UID/GID:
+  #     ``chown -R 1000:1000 <data> <vault>`` (core's entrypoint does this
+  #     on its own start).
+  #   - read-only root filesystem, tmpfs /tmp.
+  #   - vault mounted read-only, except ``region_translations/`` where the
+  #     doctor's region thumbnails are written.
+  #   - settings.yaml mounted read-only over the data dir. The data dir
+  #     itself stays writable: SQLite needs it for the DB, its WAL/SHM
+  #     files and the share's sessions, OTPs and audit rows.
+  # The full database is still mounted; a minimal export DB for this
+  # container is a separate change.
   asclepius-share:
     image: asclepius
     build:
@@ -65,13 +81,21 @@ services:
       dockerfile: Dockerfile
     ports:
       - "${ASCLEPIUS_HOST_IP:-0.0.0.0}:${ASCLEPIUS_SHARE_PORT:-8071}:${ASCLEPIUS_BIND_PORT:-8000}"
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     volumes:
-      - ${ASCLEPIUS_VAULT_PATH:-./vault}:/data/vault
+      - ${ASCLEPIUS_VAULT_PATH:-./vault}:/data/vault:ro
+      - ${ASCLEPIUS_VAULT_PATH:-./vault}/region_translations:/data/vault/region_translations
       - ${ASCLEPIUS_DATA_PATH:-./data}:/data/config
+      - ${ASCLEPIUS_DATA_PATH:-./data}/settings.yaml:/data/config/settings.yaml:ro
     environment:
       - TZ=${TZ:-Europe/Zurich}
-      - PUID=${PUID:-1000}
-      - PGID=${PGID:-1000}
       - ASCLEPIUS_ENV=${ASCLEPIUS_ENV:-production}
       - ASCLEPIUS_COOKIE_SECURE=${ASCLEPIUS_COOKIE_SECURE:-1}
       - ASCLEPIUS_BIND_HOST=${ASCLEPIUS_BIND_HOST:-0.0.0.0}
@@ -80,13 +104,17 @@ services:
       - ASCLEPIUS_CONFIG_PATH=/data/config/settings.yaml
       - ASCLEPIUS_DB_PATH=/data/config/asclepius.sqlite
       # Share container needs the same SECRET_KEY as core so token hashes,
-      # OTP hashes, and signed cookies validate across both processes.
+      # OTP hashes, encrypted share secrets and signed cookies validate
+      # across both processes.
       - ASCLEPIUS_SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set — see .env.example}
-      # Region translation runs in-process on the share container, so it
-      # needs the LLM/OCR keys too. Strip these only if you also disable
-      # the translate endpoint.
-      - ASCLEPIUS_ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - ASCLEPIUS_GOOGLE_VISION_KEY=${GOOGLE_VISION_KEY:-}
+      # Region translation runs in-process here, so it needs the OCR/LLM
+      # keys of the providers the admin picked for translation. Provider
+      # credentials saved in settings.yaml are read from there; these env
+      # keys are only the legacy fallback. Set SHARE_ANTHROPIC_API_KEY /
+      # SHARE_GOOGLE_VISION_KEY (even to an empty value) to give this
+      # container different keys than core, or none.
+      - ASCLEPIUS_ANTHROPIC_API_KEY=${SHARE_ANTHROPIC_API_KEY-${ANTHROPIC_API_KEY:-}}
+      - ASCLEPIUS_GOOGLE_VISION_KEY=${SHARE_GOOGLE_VISION_KEY-${GOOGLE_VISION_KEY:-}}
       - ASCLEPIUS_MODE=share
       # Share container does not mint share links, but keep the var set
       # for symmetry and so internal absolute URLs (audit log, headers)

@@ -14,8 +14,9 @@ from datetime import datetime, timedelta
 
 
 def hash_token(raw: str) -> str:
-    """SHA-256 of a token or OTP code. Stored side; raw is never persisted
-    (except briefly for OTPs in ``otp_clear`` so the admin can read it back)."""
+    """SHA-256 of a high-entropy random value (share URL token, session
+    cookie, queue token). Not for OTP codes: 6 digits need the keyed
+    :func:`asclepius.share.atrest.otp_digest`."""
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

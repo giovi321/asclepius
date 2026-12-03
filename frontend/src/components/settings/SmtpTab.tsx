@@ -67,6 +67,11 @@ export default function SmtpTab() {
         share.email_otp_subject || "Your access code for medical records",
       share_email_otp_body: share.email_otp_body || "",
       share_lockout_after_failed: share.share_lockout_after_failed ?? 3,
+      share_lockout_minutes: share.share_lockout_minutes ?? 15,
+      share_revoke_after_failed: share.share_revoke_after_failed ?? 10,
+      share_region_max_area_pct: Math.round(
+        (share.region_max_area_fraction ?? 0.5) * 100,
+      ),
       share_email_otp_daily_cap: share.email_otp_daily_cap ?? 20,
       share_email_otp_resend_cooldown_seconds:
         share.email_otp_resend_cooldown_seconds ?? 30,
@@ -125,6 +130,20 @@ export default function SmtpTab() {
         f.share_lockout_after_failed !==
         (shareInitial.share_lockout_after_failed ?? 3)
           ? f.share_lockout_after_failed
+          : undefined,
+      share_lockout_minutes:
+        f.share_lockout_minutes !== (shareInitial.share_lockout_minutes ?? 15)
+          ? f.share_lockout_minutes
+          : undefined,
+      share_revoke_after_failed:
+        f.share_revoke_after_failed !==
+        (shareInitial.share_revoke_after_failed ?? 10)
+          ? f.share_revoke_after_failed
+          : undefined,
+      share_region_max_area_fraction:
+        f.share_region_max_area_pct !==
+        Math.round((shareInitial.region_max_area_fraction ?? 0.5) * 100)
+          ? f.share_region_max_area_pct / 100
           : undefined,
       share_email_otp_daily_cap:
         f.share_email_otp_daily_cap !== (shareInitial.email_otp_daily_cap ?? 20)
@@ -316,7 +335,7 @@ export default function SmtpTab() {
           </pre>
         </div>
         <NumberField
-          label="Revoke share after N consecutive failed OTP attempts"
+          label="Lock share after every N consecutive failed OTP attempts"
           value={f.share_lockout_after_failed}
           onChange={(v) =>
             setF({
@@ -326,7 +345,46 @@ export default function SmtpTab() {
           }
           min={1}
           max={20}
-          description="Applies to BOTH manual and email-OTP shares. Below the threshold the per-code attempt cap still rejects the wrong code; at the threshold the share itself is revoked and all sessions are killed."
+          description="Applies to BOTH manual and email-OTP shares. Every N consecutive wrong codes lock code requests and verification for the lock duration below; a correct code resets the count."
+        />
+        <NumberField
+          label="Lock duration (minutes)"
+          value={f.share_lockout_minutes}
+          onChange={(v) =>
+            setF({
+              ...f,
+              share_lockout_minutes: Math.min(1440, Math.max(1, Math.floor(v))),
+            })
+          }
+          min={1}
+          max={1440}
+          description="How long a locked share refuses code requests and verification."
+        />
+        <NumberField
+          label="Revoke share after N consecutive failed OTP attempts"
+          value={f.share_revoke_after_failed}
+          onChange={(v) =>
+            setF({
+              ...f,
+              share_revoke_after_failed: Math.min(100, Math.max(1, Math.floor(v))),
+            })
+          }
+          min={1}
+          max={100}
+          description="At this count the share is revoked for good and all its sessions end."
+        />
+        <NumberField
+          label="Largest translatable region (% of the page)"
+          value={f.share_region_max_area_pct}
+          onChange={(v) =>
+            setF({
+              ...f,
+              share_region_max_area_pct: Math.min(100, Math.max(1, Math.floor(v))),
+            })
+          }
+          min={1}
+          max={100}
+          description="Doctors can frame at most this share of a page for translation. 100 allows whole pages and shows the doctor a 'Translate current page' option."
         />
         <NumberField
           label="Email OTP daily cap per share"

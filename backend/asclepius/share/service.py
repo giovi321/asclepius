@@ -27,6 +27,8 @@ from asclepius.share.otp import (
     count_email_otps_today,
     get_active_otp_clear,
     issue_otp,
+    lock_share_otp,
+    otp_lock_remaining_seconds,
     reset_consecutive_failures,
     verify_otp,
 )
@@ -47,6 +49,7 @@ from asclepius.share.sessions import (
     revoke_session,
     revoke_session_by_rowid,
     session_active,
+    session_row_id,
     touch_session,
 )
 from asclepius.share.shares import (
@@ -108,6 +111,8 @@ __all__ = [
     "issue_otp",
     "bump_consecutive_failures",
     "reset_consecutive_failures",
+    "lock_share_otp",
+    "otp_lock_remaining_seconds",
     "count_email_otps_today",
     "verify_otp",
     "get_active_otp_clear",
@@ -117,6 +122,7 @@ __all__ = [
     "touch_session",
     "revoke_session",
     "session_active",
+    "session_row_id",
     "get_active_session_for_share",
     "list_active_sessions_for_share",
     "revoke_session_by_rowid",

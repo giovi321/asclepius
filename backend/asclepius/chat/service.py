@@ -110,7 +110,9 @@ async def chat_with_rag(
         if sql_query:
             safe_sql = sanitize_sql(sql_query, patient_id)
             if safe_sql:
-                sql_result = await execute_safe_sql(db, safe_sql, patient_id)
+                sql_result = await execute_safe_sql(
+                    db, safe_sql, patient_id, allow_unscoped=is_admin
+                )
             else:
                 logger.warning("LLM-generated SQL was rejected by sanitizer")
         else:
@@ -133,7 +135,7 @@ async def chat_with_rag(
                 "Chat: SQL result had %d rows but no document ids could be resolved",
                 len(sql_result),
             )
-        sources = await fetch_sources(db, doc_ids)
+        sources = await fetch_sources(db, doc_ids, patient_id)
 
     system = CHAT_SYSTEM_PROMPT.format(patient_context=patient_context)
 

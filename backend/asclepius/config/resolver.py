@@ -130,7 +130,13 @@ def _migrate_vision_extraction_ocr_yaml(data: dict) -> bool:
 
 
 def _persist_yaml(data: dict) -> None:
-    """Write the raw YAML dict back to disk at ASCLEPIUS_CONFIG_PATH."""
+    """Write the raw YAML dict back to disk at ASCLEPIUS_CONFIG_PATH.
+
+    Never in share mode: there the file is ``share-settings.yaml`` on a
+    read-only mount, owned by core. A migration still applies in memory.
+    """
+    if run_mode() == "share":
+        return
     config_path = os.environ.get("ASCLEPIUS_CONFIG_PATH", "config/settings.yaml")
     path = Path(config_path)
     path.parent.mkdir(parents=True, exist_ok=True)

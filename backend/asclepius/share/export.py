@@ -679,4 +679,8 @@ async def run_reconcile_loop() -> None:
             raise
         except Exception as exc:  # the loop must survive anything
             logger.error("Share export build failed: %s", _describe(exc))
+        # share-settings.yaml for the share container; never raises.
+        from asclepius.share.share_settings import reconcile_share_settings
+
+        await reconcile_share_settings()
         await asyncio.sleep(RECONCILE_INTERVAL_SECONDS)

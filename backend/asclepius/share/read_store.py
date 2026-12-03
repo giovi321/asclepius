@@ -33,7 +33,7 @@ from asclepius.share.allowlist import (
 from asclepius.share.paths import export_dir
 from asclepius.share.shares import is_share_active as is_share_active
 from asclepius.share.tokens import hash_token
-from asclepius.util.paths import safe_vault_join
+from asclepius.util.paths import UnsafePathError, safe_vault_join
 
 # Internal keys :func:`get_shared_document` adds to the allowlisted fields.
 # Routes strip them before responding.
@@ -134,10 +134,22 @@ async def get_shared_document(db: aiosqlite.Connection, share_id: int, doc_id: i
     if not row:
         return None
     out = {k: row[k] for k in DOCTOR_DOC_FIELDS}
-    out["has_file"] = bool(row["has_file"])
     out["file_ref"] = row["file_ref"] or None
     out["file_ext"] = row["file_ext"] or None
+    # The vault file existed at build time; an exported copy must also be
+    # on disk, so the UI never asks for a file that would only answer 410.
+    out["has_file"] = bool(row["has_file"]) and _copy_on_disk(out)
     return out
+
+
+def _copy_on_disk(doc: dict) -> bool:
+    if not doc.get("file_ref"):
+        return True
+    try:
+        path = resolve_shared_file(doc)
+    except UnsafePathError:
+        return False
+    return path is not None and path.is_file()
 
 
 async def get_document_for_translate(db: aiosqlite.Connection, doc_id: int) -> dict | None:

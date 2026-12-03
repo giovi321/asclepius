@@ -11,7 +11,13 @@ Spins up an in-process FastAPI client, seeds a tiny patient + admin user
   6. lists shared docs + reads one doc
   7. fetches the watermarked PDF (mime-checks, but doesn't depend on
      PyMuPDF being able to actually render — we accept a passthrough fallback)
-  8. revoke the share, confirm doctor endpoints now 401
+  8. revoke the share, confirm doctor endpoints now 410
+
+Share routes run on the share connection (state store plus the export
+core publishes), so the helpers below read live share state (counters,
+OTPs, audit rows, region rows) from ``state.sqlite``, and seeds that
+write core rows directly rebuild the export before the share side reads
+them.
 
 The test runs without spinning the pipeline watcher and does not depend
 on any LLM provider.
@@ -230,10 +236,43 @@ def _run_share_flow(client, seed):
     # Still 204 — we don't leak token validity. But the share is inert:
     # a verify call answers 410 (not 401, which fail2ban counts).
     assert res.status_code == 204
-    res = client.post(
-        f"/api/share/{token}/verify-otp", json={"code": "123456"}, headers=csrf
-    )
+    res = client.post(f"/api/share/{token}/verify-otp", json={"code": "123456"}, headers=csrf)
     assert res.status_code == 410
+
+
+def _state_db():
+    """sqlite3 connection to the share state store of the current test."""
+    import sqlite3
+
+    from asclepius.share.paths import state_db_path
+
+    conn = sqlite3.connect(str(state_db_path()))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _build_export(db_path):
+    """Publish the share export now from the core DB at ``db_path``."""
+    import asyncio
+
+    from asclepius.share.export import build_export
+
+    asyncio.run(build_export(str(db_path)))
+
+
+def _ingest_and_build(db_path):
+    """One reconcile tick: ingest the state store into core, then rebuild."""
+    import asyncio
+
+    from asclepius.share.export import build_export
+    from asclepius.share.ingest import run_ingestion
+
+    async def _tick():
+        result = await run_ingestion(str(db_path))
+        await build_export(str(db_path))
+        return result
+
+    return asyncio.run(_tick())
 
 
 def _insert_doc(db_path, *, patient_id, filename, rel_path="x/y.pdf"):
@@ -402,9 +441,7 @@ def test_purge_share_hard_deletes_everything(share_app):
         client.post(f"/api/share/{token}/request-otp", headers=csrf)
 
         # Purge it.
-        res = client.delete(
-            f"/api/shares/{share_id}/purge", cookies=admin_cookies, headers=csrf
-        )
+        res = client.delete(f"/api/shares/{share_id}/purge", cookies=admin_cookies, headers=csrf)
         assert res.status_code == 200, res.text
         assert res.json()["deleted"] is True
 
@@ -429,6 +466,25 @@ def test_purge_share_hard_deletes_everything(share_app):
                 assert n == 0, f"{table} still has rows for purged share"
         finally:
             conn.close()
+
+        # And so are its rows in the share state store.
+        state = _state_db()
+        try:
+            for table in (
+                "otps",
+                "sessions",
+                "session_queue",
+                "audit",
+                "region_translations",
+                "share_state",
+                "core_revocations",
+            ):
+                n = state.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE share_id = ?", (share_id,)
+                ).fetchone()[0]
+                assert n == 0, f"state {table} still has rows for purged share"
+        finally:
+            state.close()
 
 
 # ── Email-OTP delivery ───────────────────────────────────────────
@@ -596,30 +652,43 @@ def test_email_share_admin_cannot_read_otp_clear(share_app, monkeypatch):
 
 
 def _share_row(db_path, share_id):
+    """Core share row, with the failure counter, timed lock and
+    self-revocation the share surface keeps in the state store."""
     import sqlite3
 
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:
-        return dict(
+        row = dict(
             conn.execute("SELECT * FROM document_shares WHERE id = ?", (share_id,)).fetchone()
         )
     finally:
         conn.close()
+    state = _state_db()
+    try:
+        st = state.execute(
+            """SELECT consecutive_otp_failures, otp_locked_until, self_revoked_at
+                 FROM share_state WHERE share_id = ?""",
+            (share_id,),
+        ).fetchone()
+    finally:
+        state.close()
+    row["consecutive_otp_failures"] = st["consecutive_otp_failures"] if st else 0
+    row["otp_locked_until"] = st["otp_locked_until"] if st else None
+    row["self_revoked_at"] = st["self_revoked_at"] if st else None
+    return row
 
 
 def _expire_otp_lock(db_path, share_id):
-    import sqlite3
-
-    conn = sqlite3.connect(str(db_path))
+    state = _state_db()
     try:
-        conn.execute(
-            "UPDATE document_shares SET otp_locked_until = '2000-01-01T00:00:00' WHERE id = ?",
+        state.execute(
+            "UPDATE share_state SET otp_locked_until = '2000-01-01T00:00:00' WHERE share_id = ?",
             (share_id,),
         )
-        conn.commit()
+        state.commit()
     finally:
-        conn.close()
+        state.close()
 
 
 def test_three_failures_lock_email_share(share_app, monkeypatch):
@@ -652,9 +721,7 @@ def test_three_failures_lock_email_share(share_app, monkeypatch):
         assert row["otp_locked_until"] is not None
         assert row["consecutive_otp_failures"] == 3
 
-        r = client.post(
-            f"/api/share/{token}/verify-otp", json={"code": "000000"}, headers=csrf
-        )
+        r = client.post(f"/api/share/{token}/verify-otp", json={"code": "000000"}, headers=csrf)
         assert r.status_code == 429
         assert int(r.headers["retry-after"]) > 0
         r = client.post(f"/api/share/{token}/request-otp", headers=csrf)
@@ -688,9 +755,9 @@ def test_lock_expires_and_success_resets(share_app, monkeypatch):
 
         r = client.post(f"/api/share/{token}/request-otp", headers=csrf)
         assert r.status_code == 204
-        code = client.get(f"/api/shares/{share_id}/active-otp", cookies=admin).json()[
-            "active_otp"
-        ]["code"]
+        code = client.get(f"/api/shares/{share_id}/active-otp", cookies=admin).json()["active_otp"][
+            "code"
+        ]
         r = client.post(f"/api/share/{token}/verify-otp", json={"code": code}, headers=csrf)
         assert r.status_code == 200, r.text
         row = _share_row(db_path, share_id)
@@ -701,7 +768,11 @@ def test_lock_expires_and_success_resets(share_app, monkeypatch):
 
 def test_failure_ceiling_revokes_manual_share(share_app, monkeypatch):
     """Lockout applies to manual shares too; at share_revoke_after_failed
-    consecutive failures (default 10) the share is revoked for good."""
+    consecutive failures (default 10) the share is revoked for good.
+
+    The share revokes itself in the state store at once; core picks the
+    revocation up at its next reconcile tick and rebuilds the export
+    without the share."""
     from fastapi.testclient import TestClient
 
     app, vault, db_path = share_app
@@ -724,8 +795,30 @@ def test_failure_ceiling_revokes_manual_share(share_app, monkeypatch):
                 headers=csrf,
             )
             assert r.status_code == 422, failure
-            revoked = _share_row(db_path, share_id)["revoked_at"]
-            assert (revoked is not None) == (failure == 10), failure
+            row = _share_row(db_path, share_id)
+            assert (row["self_revoked_at"] is not None) == (failure == 10), failure
+            if failure < 10:
+                assert row["revoked_at"] is None, failure
+
+        # Dead on the share side at once, before core has seen anything.
+        r = client.post(f"/api/share/{token}/verify-otp", json={"code": "999999"}, headers=csrf)
+        assert r.status_code == 410
+
+        # The revocation reaches core and the export drops the share.
+        _ingest_and_build(db_path)
+        assert _share_row(db_path, share_id)["revoked_at"] is not None
+        import sqlite3
+
+        from asclepius.share.paths import export_db_path
+
+        ex = sqlite3.connect(export_db_path().resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            assert (
+                ex.execute("SELECT COUNT(*) FROM shares WHERE id = ?", (share_id,)).fetchone()[0]
+                == 0
+            )
+        finally:
+            ex.close()
 
 
 def test_resend_cooldown_blocks_rapid_repeat(share_app, monkeypatch):
@@ -775,14 +868,13 @@ def test_daily_email_cap_blocks_at_threshold(share_app, monkeypatch):
         token = res.json()["share_url"].rsplit("/", 1)[-1]
         csrf = {"X-Requested-With": "XMLHttpRequest"}
 
-        # Pre-load audit rows simulating two prior sends.
-        import sqlite3
-
-        conn = sqlite3.connect(str(db_path))
+        # Pre-load audit rows simulating two prior sends. The share side
+        # counts its own audit rows in the state store.
+        conn = _state_db()
         try:
             for _ in range(2):
                 conn.execute(
-                    "INSERT INTO document_share_audit (share_id, action) VALUES (?, 'otp_email_sent')",
+                    "INSERT INTO audit (share_id, action) VALUES (?, 'otp_email_sent')",
                     (share_id,),
                 )
             conn.commit()
@@ -915,9 +1007,9 @@ def _seed_doc_for_translate(db_path, vault):
             (patient_id, "patients/h/doc.pdf", "doc.pdf", admin_id),
         )
         doc_id = cur.lastrowid
-        # A real share row so the worker has a share_id to audit against.
-        # We don't actually use the token in these tests; just need the row
-        # to satisfy the FK on the audit table.
+        # A real share row so the worker has a share_id to audit against
+        # and the export holds the document. We don't actually use the
+        # token in these tests.
         cur = conn.execute(
             """INSERT INTO document_shares
                   (token_hash, patient_id, created_by_user_id, recipient_label,
@@ -933,16 +1025,29 @@ def _seed_doc_for_translate(db_path, vault):
             ),
         )
         share_id = cur.lastrowid
-        cur = conn.execute(
-            """INSERT INTO region_translations
-                  (document_id, page, bbox_x, bbox_y, bbox_w, bbox_h)
-               VALUES (?, 1, 0.0, 0.0, 1.0, 1.0)""",
-            (doc_id,),
+        conn.execute(
+            "INSERT INTO document_share_documents (share_id, document_id) VALUES (?, ?)",
+            (share_id, doc_id),
         )
-        region_row_id = cur.lastrowid
         conn.commit()
     finally:
         conn.close()
+
+    # The share job reads the document and its file from the export and
+    # writes the region row in the state store.
+    _build_export(db_path)
+    state = _state_db()
+    try:
+        cur = state.execute(
+            """INSERT INTO region_translations
+                  (share_id, document_id, page, bbox_x, bbox_y, bbox_w, bbox_h)
+               VALUES (?, ?, 1, 0.0, 0.0, 1.0, 1.0)""",
+            (share_id, doc_id),
+        )
+        region_row_id = cur.lastrowid
+        state.commit()
+    finally:
+        state.close()
 
     return {
         "share_id": share_id,
@@ -989,7 +1094,6 @@ def test_translation_length_cap_truncates_output(share_app, monkeypatch):
     """An LLM output past max_translation_chars is stored truncated
     with a visible ``[truncated]`` marker; nothing else is mangled."""
     import asyncio
-    import sqlite3
 
     from fastapi.testclient import TestClient
 
@@ -1023,7 +1127,7 @@ def test_translation_length_cap_truncates_output(share_app, monkeypatch):
             )
         )
 
-        conn = sqlite3.connect(str(db_path))
+        conn = _state_db()
         try:
             row = conn.execute(
                 "SELECT translated_text FROM region_translations WHERE id = ?",
@@ -1043,7 +1147,6 @@ def test_translation_ratio_rejected_short_input_huge_output(share_app, monkeypat
     and a ``translate_region_done`` audit event records the rejection."""
     import asyncio
     import json
-    import sqlite3
 
     from fastapi.testclient import TestClient
 
@@ -1079,14 +1182,14 @@ def test_translation_ratio_rejected_short_input_huge_output(share_app, monkeypat
             )
         )
 
-        conn = sqlite3.connect(str(db_path))
+        conn = _state_db()
         try:
             row = conn.execute(
                 "SELECT translated_text FROM region_translations WHERE id = ?",
                 (seed["region_row_id"],),
             ).fetchone()
             audit_rows = conn.execute(
-                """SELECT action, detail FROM document_share_audit
+                """SELECT action, detail FROM audit
                     WHERE share_id = ? AND action = 'translate_region_done'""",
                 (seed["share_id"],),
             ).fetchall()
@@ -1113,7 +1216,6 @@ def test_translation_audit_event_recorded_on_success(share_app, monkeypatch):
     import asyncio
     import hashlib
     import json
-    import sqlite3
 
     from fastapi.testclient import TestClient
 
@@ -1145,14 +1247,14 @@ def test_translation_audit_event_recorded_on_success(share_app, monkeypatch):
             )
         )
 
-        conn = sqlite3.connect(str(db_path))
+        conn = _state_db()
         try:
             row = conn.execute(
                 "SELECT translated_text FROM region_translations WHERE id = ?",
                 (seed["region_row_id"],),
             ).fetchone()
             audit_rows = conn.execute(
-                """SELECT action, detail FROM document_share_audit
+                """SELECT action, detail FROM audit
                     WHERE share_id = ? AND action = 'translate_region_done'""",
                 (seed["share_id"],),
             ).fetchall()
@@ -1174,7 +1276,6 @@ def test_translation_audit_skipped_when_disabled(share_app, monkeypatch):
     """``translation_audit_enabled=False`` mutes the worker-side audit
     row. The translation itself still happens normally."""
     import asyncio
-    import sqlite3
 
     from fastapi.testclient import TestClient
 
@@ -1208,10 +1309,10 @@ def test_translation_audit_skipped_when_disabled(share_app, monkeypatch):
             )
         )
 
-        conn = sqlite3.connect(str(db_path))
+        conn = _state_db()
         try:
             n = conn.execute(
-                """SELECT COUNT(*) FROM document_share_audit
+                """SELECT COUNT(*) FROM audit
                     WHERE share_id = ? AND action = 'translate_region_done'""",
                 (seed["share_id"],),
             ).fetchone()[0]

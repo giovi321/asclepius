@@ -44,12 +44,8 @@ import aiosqlite
 
 from asclepius.config import get_config
 from asclepius.db.connection import get_db_path, open_db
-from asclepius.documents.service import (
-    get_document_links,
-    get_document_sections,
-    get_related_records,
-)
-from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS, project
+from asclepius.share import read_store
+from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS
 from asclepius.share.paths import export_db_path, export_dir
 from asclepius.share.shares import share_documents
 from asclepius.share.tokens import utcnow_iso
@@ -268,6 +264,9 @@ async def _collect(db: aiosqlite.Connection, now: str) -> _Content:
                 share["default_llm_provider_id"],
             )
         )
+        # Not read_store.share_documents: that is the /me list projection,
+        # and the export needs the full allowlist plus patient_id,
+        # file_path and created_at.
         for doc in await share_documents(db, share["id"]):
             # Decision 5: a document moved to another patient after it
             # was shared leaves the share.
@@ -290,19 +289,16 @@ async def _collect(db: aiosqlite.Connection, now: str) -> _Content:
         cols = child_columns(table)
         rows: list[tuple] = []
         for doc_id in doc_ids:
-            projected = project(
-                await get_related_records(db, table, doc_id), DOCTOR_CHILD_FIELDS[table]
-            )
-            for rec in projected:
+            for rec in await read_store.get_child_rows(db, table, doc_id):
                 rows.append(tuple(doc_id if c == "document_id" else rec.get(c) for c in cols))
         content.children[table] = rows
 
     for doc_id in doc_ids:
-        for sec in await get_document_sections(db, doc_id):
+        for sec in await read_store.get_sections(db, doc_id):
             content.sections.append(
                 tuple(doc_id if c == "document_id" else sec.get(c) for c in SECTION_COLUMNS)
             )
-        for link in await get_document_links(db, doc_id):
+        for link in await read_store.get_links(db, doc_id):
             # Both ends must be exported; the per-share filter stays at
             # read time on the share side.
             if (
@@ -314,6 +310,8 @@ async def _collect(db: aiosqlite.Connection, now: str) -> _Content:
                 tuple(doc_id if c == "document_id" else link.get(c) for c in LINK_COLUMNS)
             )
 
+    # Only the custom prompt, NULL without one (read_store's getter falls
+    # back to the built-in default, which the share side applies itself).
     cursor = await db.execute(
         "SELECT prompt_text FROM custom_prompts WHERE prompt_key = 'translation'"
     )

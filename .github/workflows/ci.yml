@@ -20,7 +20,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/pyproject.toml
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.txt
       - name: Install system deps
         run: |
           sudo apt-get update
@@ -28,7 +30,7 @@ jobs:
             libmagic1 tesseract-ocr tesseract-ocr-eng
       - name: Install package
         working-directory: backend
-        run: pip install -e ".[dev]"
+        run: pip install -c requirements.txt -e ".[dev]"
       - name: Lint (ruff)
         working-directory: backend
         # The enforced rule set is pinned in backend/pyproject.toml under
@@ -106,7 +108,9 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: backend/pyproject.toml
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.txt
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -117,7 +121,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libmagic1 tesseract-ocr
       - name: Install backend
         working-directory: backend
-        run: pip install -e ".[dev]"
+        run: pip install -c requirements.txt -e ".[dev]"
       - name: Install frontend
         working-directory: frontend
         run: |
@@ -161,9 +165,9 @@ jobs:
       - name: pip-audit
         run: |
           pip install pip-audit
-          # Audit the resolved dependencies, but do not fail the job — this
-          # is an informational gate until we pin a lockfile.
-          pip-audit --requirement backend/pyproject.toml --strict || true
+          # Audit the pinned runtime set the image installs. Informational
+          # for now: a new advisory should not block unrelated PRs.
+          pip-audit --requirement backend/requirements.txt --strict || true
       - uses: actions/setup-node@v7
         with:
           node-version: "20"

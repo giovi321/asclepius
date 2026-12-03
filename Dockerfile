@@ -91,7 +91,7 @@ RUN chmod +x /usr/local/bin/asclepius-entrypoint
 # whatever versions were current when it was built.
 RUN echo "pip security refresh: ${APT_SECURITY_REFRESH}" \
     && pip install --no-cache-dir --upgrade setuptools \
-    && pip install --no-cache-dir . \
+    && pip install --no-cache-dir -c requirements.txt . \
     && pip uninstall --yes pip \
     && python -c "import ensurepip; print('ensurepip bundles pip', ensurepip.version())"
 

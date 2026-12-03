@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The public share container no longer holds core's data or secrets. It
+  mounts only the share export (read-only: active shares, allowlisted
+  fields, copies of shared files, `share-settings.yaml`) and its own state
+  directory, runs on a separate Docker network with no route to core, and
+  gets a new, independent `SHARE_SECRET_KEY` instead of `SECRET_KEY`.
+  `share-settings.yaml` carries only the share, SMTP and translation
+  settings and the providers a doctor's translate request can resolve to;
+  no OIDC, backup or core key. Core refuses to start in production without
+  `SHARE_SECRET_KEY` (or with one equal to `SECRET_KEY`); the share
+  container refuses to start if it is handed `SECRET_KEY`. Upgrade: snapshot
+  the DB, set `SHARE_SECRET_KEY`, create and `chown 1000:1000`
+  `./share-export` and `./share-state`, take the new compose file. Pending
+  manual share codes are burned and must be requested again. See
+  "Upgrading to the isolated share container" in the doctor shares guide.
 - Python runtime dependencies are pinned in `backend/requirements.txt`,
   generated from the built image. The Dockerfile and CI install with
   `-c requirements.txt`, so a rebuild no longer pulls whatever is newest;

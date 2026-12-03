@@ -189,7 +189,7 @@ This is why the Translation defaults are useful: they let you pin a specific OCR
 - Share-level lockout (see [above](#share-level-lockout)): a 15-minute lock every three consecutive verify failures and a revoke at ten caps brute force at 10 guesses out of 10⁶ possible OTPs (10⁻⁵ per share), regardless of delivery method.
 - Region translations are capped at `share.region_max_area_fraction` of the page (default half), are scoped to the share that asked for them, and reach the doctor as translation only, never as the region's OCR text.
 - Lab, medication and vaccination rows reach the doctor through a column allow-list: internal ids and the vaccination lot number stay server-side.
-- Share secrets at rest: the URL token kept for the admin's copy-link action and the manual OTP kept for read-back are encrypted with a key derived from `ASCLEPIUS_SECRET_KEY`; OTP hashes are keyed (HMAC), and share session rows store the SHA-256 of the cookie, not the cookie. A copy of the database file alone yields no working link, code or session.
+- Share secrets at rest: the URL token kept for the admin's copy-link action is encrypted with a key derived from `ASCLEPIUS_SECRET_KEY` and never leaves core. The manual OTP kept for read-back is encrypted, and OTP hashes are keyed (HMAC), with keys derived from the separate `ASCLEPIUS_SHARE_SECRET_KEY`. Share session rows store the SHA-256 of the cookie, not the cookie. A copy of a database file alone yields no working link, code or session.
 - The doctor's only LLM-reachable input is the OCR'd content of the rectangle they framed — they cannot send free text. Even so, prompt injection via document content is bounded by three runtime guards (see [Region translation hardening](#region-translation-hardening)): an absolute length cap, an expansion-ratio rejection, and a per-completion audit row carrying the OCR-input SHA-256 + length stats for admin spot-checking. The LLM client has no tool-use anywhere in this codebase, so even a successful injection can only produce stored text — no exfiltration, no other-patient access, no XSS (React text-node rendering).
 
 ## Email template
@@ -249,31 +249,61 @@ In share mode the FastAPI app starts with everything stripped except the doctor 
 
 Token minting and revocation stay on the core admin app — the share container has no `/api/shares` endpoint, so even leaking its environment cannot let anyone create a new token.
 
+The share container also never sees core's data. It mounts two directories and nothing else:
+
+| Mount | Mode | Contents |
+|---|---|---|
+| `/data/share-export` | read-only | Written by core: `export.sqlite` (active shares only, allowlisted document fields), `files/` (copies of the shared files) and `share-settings.yaml` (the config subset below) |
+| `/data/share-state` | read-write | The share container's own `state.sqlite` (sessions, OTPs, queue, audit and error rows, the doctor's region translations) and `thumbnails/`. Core reads it for the live admin views and copies audit, region and error rows into its own database |
+
+No core database, no vault, no `settings.yaml`, no `ASCLEPIUS_SECRET_KEY`. `share-settings.yaml` holds the `share` and `smtp` sections (SMTP password included, for email codes), `server.environment`, `server.trusted_proxy_count`, `auth.cookie_secure`, the translation settings, and only the OCR and LLM providers the doctor's translate request can resolve to (each active share's defaults, the system translation defaults, the first enabled provider of each kind) with their credentials. It never holds OIDC, backup, database or vault settings, other providers, or the core secret key. A compromise of the share container exposes the active shares (which their doctors can already see), the SMTP account and those provider keys.
+
 ### Topology
 
 ```
     Internet  ──TLS──▶  Reverse proxy (nginx / Caddy / Traefik)
                               │
                               ▼
-                        asclepius-share        (host port 8071, ASCLEPIUS_MODE=share)
-                              │
-              shared SQLite + vault bind mounts
-                              │
-                        asclepius-core         (host port 8070, LAN only)
+                        asclepius-share        (host port 8071, network share_net)
+                         │            │
+          share-export (ro)      share-state (rw)
+                         │            │
+                        asclepius-core         (host port 8070, LAN only, default network)
+                         │
+                 core SQLite + vault + settings.yaml
 ```
 
-Both containers read and write the same SQLite database and the same vault directory; cookies and tokens stay valid across processes because they share `ASCLEPIUS_SECRET_KEY`. Each container runs its own in-process pipeline worker: the core container drains admin uploads / reprocess / translate jobs from its own queue, the share container drains the doctor's translate jobs from its own queue. Both write the same `region_translations` and audit tables back to the shared SQLite, so results show up in the admin UI as well.
+Core is the only writer of the export. It rebuilds `export.sqlite`, `files/` and `share-settings.yaml` every 5 seconds when something changed, and at once when you create, change or revoke a share. Each file is replaced by an atomic rename, which is why both paths are directory mounts: a single-file bind mount would keep showing the old file.
+
+The share container writes only into `share-state`. Core reads that directory for the live views (sessions, queue, active OTP) and copies audit rows, region translations, self-revocations and HTTP error rows into its own database, checking each row as untrusted input. HTTP error rows land in the admin audit log with resource type `share-http`.
+
+The two containers share no secret key. Core holds `ASCLEPIUS_SECRET_KEY` (admin cookies, OIDC state, the encrypted share link) and `ASCLEPIUS_SHARE_SECRET_KEY`; the share container holds only `ASCLEPIUS_SHARE_SECRET_KEY` (OTP hash and the manual code the admin reads back). Share cookies are random values stored hashed, so no key signs them.
+
+The share container sits on its own Docker network, `share_net`, and has no route to `asclepius-core`. It keeps outbound access for SMTP and the translation providers. Each container runs its own in-process pipeline worker: core drains admin uploads, reprocess and translate jobs; the share container drains the doctor's translate jobs and writes their results to `share-state`.
 
 ### Deployment checklist
 
 1. **Bind the right ports.** Leave `asclepius-core` on `127.0.0.1:8070` (or a private subnet). Bind `asclepius-share` only behind your TLS reverse proxy. Override the host ports with `ASCLEPIUS_PORT` and `ASCLEPIUS_SHARE_PORT` if needed.
-2. **Share `ASCLEPIUS_SECRET_KEY` between the two services** (the bundled compose file already does this via the `SECRET_KEY` env var). They must agree on the key for cookie signing and token hashing.
+2. **Set two independent keys.** `SECRET_KEY` goes to core only. `SHARE_SECRET_KEY` goes to both services; generate it separately (`python -c "import secrets; print(secrets.token_urlsafe(48))"`), never copy `SECRET_KEY`. In production core refuses to start without `SHARE_SECRET_KEY` or with one equal to `SECRET_KEY`, and the share container refuses to start if `ASCLEPIUS_SECRET_KEY` is in its environment or `auth.secret_key` is in its settings file, so a stale `.env` cannot hand it the core key.
 3. **Pin the share-link host with `ASCLEPIUS_SHARE_PUBLIC_URL`.** The admin reaches the app on the LAN host (e.g. `https://asclepius.lan.example.com`), so the link the **Share with doctor** dialog generates inherits that hostname by default — and the doctor cannot reach it. Set `ASCLEPIUS_SHARE_PUBLIC_URL=https://med.example.com` on `asclepius-core` and every generated link is rewritten to point at the public origin. Leave empty for single-address deployments where admin and doctor share the same hostname.
-4. **Keep the LLM / OCR keys on the share container too** if you want region translation to work — those calls run in-process. Provider credentials saved in `settings.yaml` are read from there; the `ANTHROPIC_API_KEY` / `GOOGLE_VISION_KEY` env vars are only a legacy fallback. Set `SHARE_ANTHROPIC_API_KEY` / `SHARE_GOOGLE_VISION_KEY` (an empty value counts) to give the share container different env keys than core, or none.
-5. **Prepare the host directories.** The share container runs directly as `PUID:PGID` (default `1000:1000`) with every capability dropped, `no-new-privileges` and a read-only root filesystem, so it cannot fix ownership itself. Before the first start: `chown -R 1000:1000 <data> <vault>`, `mkdir -p <vault>/region_translations` (the one writable path under the otherwise read-only vault mount, for the doctor's region thumbnails) and make sure `<data>/settings.yaml` exists as a file (`touch` it on a fresh install), or Docker creates a directory in its place. `settings.yaml` is mounted read-only into the share container as a single file: edit it through the admin UI, which rewrites it in place; an editor that saves by replacing the file leaves the share container on the old copy until it restarts.
+4. **Translation providers.** Region translation runs in the share container. The credentials of the providers it can use reach it through `share-settings.yaml`; nothing else is needed. The `ANTHROPIC_API_KEY` / `GOOGLE_VISION_KEY` env vars are only a legacy fallback. Set `SHARE_ANTHROPIC_API_KEY` / `SHARE_GOOGLE_VISION_KEY` (an empty value counts) to give the share container different env keys than core, or none.
+5. **Prepare the host directories.** The share container runs directly as `PUID:PGID` (default `1000:1000`) with every capability dropped, `no-new-privileges` and a read-only root filesystem, so it cannot fix ownership itself. Before the first start create `./share-export` and `./share-state` (or the paths in `ASCLEPIUS_SHARE_EXPORT_PATH` / `ASCLEPIUS_SHARE_STATE_PATH`) and `chown 1000:1000` them, as well as `<data>` and `<vault>`. Core's entrypoint also fixes their ownership when it starts. Keep them outside `<data>`, so a backup of `<data>` does not pick up the derived copies.
 6. **Use HTTPS.** Keep `ASCLEPIUS_COOKIE_SECURE=1` (the production default) so the share session cookie carries the `Secure` attribute. Make sure your reverse proxy sends `X-Forwarded-Proto: https`; the bundled image launches uvicorn with `--proxy-headers` so that header is honored, and `FORWARDED_ALLOW_IPS=*` is the default trust list (override it to your proxy's IP if the container is reachable from anywhere else). The client IP used for rate limits and audit rows is the `X-Forwarded-For` entry `ASCLEPIUS_TRUSTED_PROXY_COUNT` (default 1) hops from the right, so set it to the number of proxies in front of the container.
 7. **Verify after deploy.** `curl -i https://share.example.com/api/auth/login` must return `404`, and so must `curl -i https://share.example.com/openapi.json`. `curl -i https://share.example.com/api/share/zzz/request-otp -X POST` must return `204`. `curl -i https://share.example.com/health` must show `"mode":"share"`.
-8. **Maintenance windows.** Each container drains its own queue, so doctor translates keep working even when `asclepius-core` is down — only admin-side uploads and reprocess jobs pause.
+8. **Maintenance windows.** The share container serves from the last export, so doctors keep listing, viewing and translating while `asclepius-core` is down. Their audit rows and region translations wait in `share-state` and reach the admin views after core restarts.
+
+### Upgrading to the isolated share container
+
+Installs from before the export and state directories move to the new layout once:
+
+1. Snapshot `<data>/asclepius.sqlite` (and its `-wal` file, if present) before anything else.
+2. Generate `SHARE_SECRET_KEY` and add it to `.env`. Generate a new value; do not reuse `SECRET_KEY`.
+3. Create `./share-export` and `./share-state` next to `./data` and `chown 1000:1000` both (match `PUID:PGID` if you changed them).
+4. Take the new `docker-compose.yml` and image, then start both services. Core creates the state schema, builds the first export and writes `share-settings.yaml`; the share container answers every link as invalid until that first export exists, which takes a few seconds.
+5. Pending manual codes are burned: they were keyed with `SECRET_KEY`, so they no longer verify and the admin panel shows no active code. Doctors request a new code. Live share sessions continue.
+6. Check the share container: `docker exec asclepius-share ls /data` lists only `share-export` and `share-state`, and its environment has no `ASCLEPIUS_SECRET_KEY`.
+
+Rollback: let core run one last ingestion so the doctors' recent audit rows and region translations are copied into the core database, stop both services, then start the previous compose file and image. The core database never lost data, so no schema rollback is needed. Rows the share container wrote after that last ingestion are lost.
 
 The threat model for what the doctor sees inside a session is unchanged from a LAN deployment — see [Security model](#security-model) above.
 
@@ -306,5 +336,5 @@ In `settings.yaml` under `share:`:
 SMTP transport (host, port, credentials, TLS mode, from address) lives under a separate `smtp:` section — see [Configuration → SMTP](../../getting-started/configuration/#smtp). The Email tab in the admin UI edits both sections from one place.
 
 :::note[Cross-container settings sync]
-In the split-mode deployment (`asclepius-core` + `asclepius-share`), settings PATCH only mutates the core container's in-memory config. The share container picks up the new `settings.yaml` automatically — `get_config()` checks the file's mtime every ~5 s and reloads when it changes — so an SMTP setting enabled in the admin UI reaches the share container within seconds, no restart required. Long-lived background tasks already running in the share container (e.g. the in-process translate worker started at lifespan-time) still hold a reference to the pre-reload config object; if you change one of those settings (translation provider IDs, timeouts), restart the share container to be safe.
+The share container never reads `settings.yaml`. Core writes `share-settings.yaml` into the export directory and rebuilds it within one reconcile interval (about 5 s) after `settings.yaml` changes, after the config is reloaded, or when the providers named by active shares change. The share container checks the file's mtime every ~5 s and reloads, so an SMTP change in the admin UI reaches it without a restart. Long-lived background tasks already running in the share container (the in-process translate worker started at lifespan time) still hold the pre-reload config object; after changing translation provider IDs or timeouts, restart the share container to be safe.
 :::

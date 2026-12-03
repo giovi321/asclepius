@@ -59,6 +59,9 @@ Application env vars are prefixed with `ASCLEPIUS_`. The `TZ` variable is a plai
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `ASCLEPIUS_SECRET_KEY` | Session signing key (change in production!) | `change-me-in-production` |
+| `ASCLEPIUS_SHARE_SECRET_KEY` | Doctor-share key, independent of `ASCLEPIUS_SECRET_KEY`; set on both services (compose maps `SHARE_SECRET_KEY`). Required in production | |
+| `ASCLEPIUS_SHARE_EXPORT_DIR` / `ASCLEPIUS_SHARE_STATE_DIR` | In-container share export and state directories | siblings of the database directory |
+| `ASCLEPIUS_SHARE_EXPORT_PATH` / `ASCLEPIUS_SHARE_STATE_PATH` | Host directories compose mounts there (create and `chown 1000:1000` them) | `./share-export`, `./share-state` |
 | `ASCLEPIUS_ANTHROPIC_API_KEY` | Populates the Claude credential/provider `api_key` if one exists | |
 | `ASCLEPIUS_OLLAMA_URL` | Populates the Ollama credential/provider `base_url` if one exists | |
 | `ASCLEPIUS_GOOGLE_VISION_KEY` | Populates `ocr.google_vision_key` and flips `cloud_ocr_enabled` on | |

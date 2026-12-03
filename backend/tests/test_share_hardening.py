@@ -70,7 +70,11 @@ def test_api_docs_exposure(share_app, monkeypatch, mode, env, served):
     from asclepius.main import create_app
 
     monkeypatch.setenv("ASCLEPIUS_MODE", mode)
-    get_config().server.environment = env
+    monkeypatch.setenv("ASCLEPIUS_ENV", env)
+    # Production refuses to start without secure cookies.
+    monkeypatch.setenv("ASCLEPIUS_COOKIE_SECURE", "1" if env == "production" else "0")
+    get_config.cache_clear()
+    assert get_config().server.environment == env
     client = TestClient(create_app())
     for path in ("/openapi.json", "/docs", "/redoc"):
         res = client.get(path)

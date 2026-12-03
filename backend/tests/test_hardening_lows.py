@@ -726,3 +726,154 @@ async def test_vault_move_does_not_drag_rows_matching_like_wildcards(client, db_
     assert row[0] == "patients/moved/a.pdf"
     row = await _fetchone(db_path, "SELECT file_path FROM documents WHERE id = ?", (d_other,))
     assert row[0] == "patients/pX1/b.pdf"
+
+
+# ── M12: OCR / DICOM resource caps, CPU work off the event loop ──────────
+
+
+def test_m12_huge_page_is_rendered_under_the_pixel_cap():
+    import fitz
+
+    from asclepius.pipeline.vision_io import MAX_RENDER_PIXELS, capped_dpi
+
+    doc = fitz.open()
+    page = doc.new_page(width=14000, height=14000)  # ~194 inch square
+    dpi = capped_dpi(page, 300)
+    assert (14000 * dpi / 72) ** 2 <= MAX_RENDER_PIXELS
+    assert capped_dpi(doc.new_page(width=595, height=842), 300) == 300  # A4 untouched
+    doc.close()
+
+
+async def test_m12_ocr_caps_pages_and_runs_tesseract_off_the_loop(tmp_path, monkeypatch):
+    import threading
+
+    import fitz
+
+    from asclepius.config.models import AppConfig
+    from asclepius.pipeline import ocr
+
+    pdf = tmp_path / "many.pdf"
+    doc = fitz.open()
+    for _ in range(5):
+        doc.new_page(width=100, height=100)
+    doc.save(str(pdf))
+    doc.close()
+
+    threads = []
+
+    def fake_tesseract(img, lang=None):
+        threads.append(threading.current_thread())
+        return "text"
+
+    monkeypatch.setattr(ocr.pytesseract, "image_to_string", fake_tesseract)
+    cfg = AppConfig()
+    cfg.ocr.engine = "tesseract"
+    cfg.pipeline.max_ocr_pages = 2
+    pages = await ocr.extract_text_per_page(str(pdf), cfg)
+    assert pages == ["text", "text"]
+    assert threads and all(t is not threading.main_thread() for t in threads)
+
+
+def test_m12_oversized_dicom_frame_is_not_decoded(monkeypatch, tmp_path):
+    from asclepius.imaging import routes as imaging_routes
+
+    class HugeDs:
+        Rows = 100_000
+        Columns = 100_000
+
+        @property
+        def pixel_array(self):
+            raise AssertionError("pixel data must not be decoded")
+
+    monkeypatch.setattr(imaging_routes.pydicom, "dcmread", lambda *_a, **_k: HugeDs())
+    assert imaging_routes._render_frame_png(tmp_path / "x.dcm", None, None, False, 1) is None
+
+
+def test_m12_frame_upscale_output_is_capped(monkeypatch, tmp_path):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from asclepius.imaging import routes as imaging_routes
+
+    class SmallDs:
+        Rows = 50
+        Columns = 50
+        pixel_array = np.arange(2500, dtype=np.uint16).reshape(50, 50)
+
+    monkeypatch.setattr(imaging_routes.pydicom, "dcmread", lambda *_a, **_k: SmallDs())
+    monkeypatch.setattr(imaging_routes, "MAX_FRAME_OUTPUT_PIXELS", 10_000)
+    png = imaging_routes._render_frame_png(tmp_path / "x.dcm", None, None, False, 8)
+    img = Image.open(io.BytesIO(png))
+    assert img.width * img.height <= 10_000
+
+
+# ── Setup wizard: bootstrap token + atomic first-admin creation ──────────
+
+
+def _setup_body(token, username="first-admin"):
+    return {
+        "username": username,
+        "password": "a-long-enough-password",
+        "display_name": "First",
+        "patient_name": "Pat",
+        "setup_token": token,
+    }
+
+
+async def test_setup_requires_the_bootstrap_token(unauthed_client, db_path, monkeypatch):
+    from asclepius.setup.routes import setup_token
+
+    monkeypatch.delenv("ASCLEPIUS_SETUP_TOKEN", raising=False)
+    await _exec(db_path, "DELETE FROM users")
+    resp = await unauthed_client.post("/api/setup/complete", json=_setup_body("wrong"))
+    assert resp.status_code == 403
+    assert (await _fetchone(db_path, "SELECT COUNT(*) FROM users"))[0] == 0
+    resp = await unauthed_client.post("/api/setup/complete", json=_setup_body(setup_token()))
+    assert resp.status_code == 200, resp.text
+    row = await _fetchone(db_path, "SELECT username, role FROM users")
+    assert row == ("first-admin", "admin")
+
+
+async def test_setup_env_token_and_populated_db(unauthed_client, db_path, monkeypatch):
+    monkeypatch.setenv("ASCLEPIUS_SETUP_TOKEN", "operator-chosen-token")
+    # Populated DB: refused as before, whatever the token.
+    resp = await unauthed_client.post(
+        "/api/setup/complete", json=_setup_body("operator-chosen-token")
+    )
+    assert resp.status_code == 400
+    await _exec(db_path, "DELETE FROM users")
+    resp = await unauthed_client.post(
+        "/api/setup/complete", json=_setup_body("operator-chosen-token")
+    )
+    assert resp.status_code == 200
+
+
+async def test_setup_concurrent_requests_create_one_admin(app, db_path, monkeypatch):
+    import asyncio
+
+    from httpx import ASGITransport, AsyncClient
+
+    monkeypatch.setenv("ASCLEPIUS_SETUP_TOKEN", "race-token")
+    await _exec(db_path, "DELETE FROM users")
+    clients = [
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers={"X-Requested-With": "XMLHttpRequest"},
+        )
+        for _ in range(4)
+    ]
+    try:
+        results = await asyncio.gather(
+            *(
+                c.post("/api/setup/complete", json=_setup_body("race-token", f"racer{i}"))
+                for i, c in enumerate(clients)
+            )
+        )
+    finally:
+        for c in clients:
+            await c.aclose()
+    assert sorted(r.status_code for r in results).count(200) == 1
+    assert (await _fetchone(db_path, "SELECT COUNT(*) FROM users"))[0] == 1

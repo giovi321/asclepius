@@ -10,12 +10,16 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import aiosqlite
 from asclepius.auth.session import get_current_user, require_role
 from asclepius.audit.service import audit_log, get_client_ip
-from asclepius.authz import require_document_access
+from asclepius.authz import (
+    require_document_access,
+    require_event_on_patient,
+    require_patient_access,
+)
 from asclepius.config import first_enabled_provider, get_config
 from asclepius.db.connection import get_db
 from asclepius.util.dates import best_date_with_received
@@ -32,6 +36,7 @@ from asclepius.documents.service import (
     move_child_records,
 )
 from asclepius.patients.service import check_patient_access
+from asclepius.util.paths import UnsafePathError, safe_filename, safe_vault_join
 
 # Sub-routers
 from asclepius.documents.upload_routes import router as upload_router
@@ -71,6 +76,26 @@ class DocumentUpdate(BaseModel):
     tags: str | None = Field(default=None, max_length=2000)
     original_filename: str | None = Field(default=None, max_length=255)
     user_notes: str | None = Field(default=None, max_length=5000)
+
+    @field_validator("original_filename")
+    @classmethod
+    def _plain_filename(cls, value: str | None) -> str | None:
+        # ``original_filename`` is a display name, but older code paths joined
+        # it onto filesystem paths (``inbox / original_filename``), so a value
+        # like ``..`` turned DELETE into ``rmtree(vault/inbox/..)``. Only
+        # accept a bare file name: no separators, no NUL / control chars,
+        # no ``.`` / ``..``.
+        if value is None:
+            return value
+        if (
+            not value.strip()
+            or "/" in value
+            or "\\" in value
+            or any(ord(ch) < 32 for ch in value)
+            or value.strip() in (".", "..")
+        ):
+            raise ValueError("original_filename must be a plain file name")
+        return value
 
 
 class DocumentMoveRequest(BaseModel):
@@ -295,6 +320,68 @@ async def get_doc(
 # ── Update & Delete ──────────────────────────────────────────────
 
 
+def _deletable_vault_path(vault_root: Path, raw: str | None) -> Path | None:
+    """Resolve a DB-recorded vault path for deletion, or ``None`` if unsafe.
+
+    Paths with ``..`` segments or that resolve outside the vault are never
+    touched: ``file_path`` is data, and a bad value must cost a stray file,
+    not an arbitrary delete.
+    """
+    if not raw:
+        return None
+    norm = raw.replace("\\", "/")
+    if any(part == ".." for part in norm.split("/")):
+        return None
+    try:
+        return safe_vault_join(vault_root, norm)
+    except UnsafePathError:
+        return None
+
+
+def _vault_depth(vault_root: Path, path: Path) -> int:
+    """Number of path segments of ``path`` below the vault root (0 if outside)."""
+    try:
+        return len(path.resolve().relative_to(vault_root.resolve()).parts)
+    except ValueError:
+        return 0
+
+
+async def _unlink_inbox_leftover(db: aiosqlite.Connection, vault_root: Path, doc: dict) -> None:
+    """Remove a pending upload whose recorded ``file_path`` no longer exists.
+
+    Uploads land in ``inbox/<patient-slug>/`` or ``inbox/user-<id>/``. Only a
+    regular file whose name is already a sanitised file name is removed, and
+    only when no other document points at it.
+    """
+    name = doc.get("original_filename") or ""
+    if not name or safe_filename(name, fallback="") != name:
+        return
+    folders: list[str] = []
+    if doc.get("uploaded_by_user_id") is not None:
+        folders.append(f"inbox/user-{int(doc['uploaded_by_user_id'])}")
+    if doc.get("patient_id"):
+        cursor = await db.execute("SELECT slug FROM patients WHERE id = ?", (doc["patient_id"],))
+        row = await cursor.fetchone()
+        if row and row[0]:
+            folders.append(f"inbox/{safe_filename(row[0])}")
+    for folder in folders:
+        try:
+            candidate = safe_vault_join(vault_root, folder, name)
+        except UnsafePathError:
+            continue
+        if not candidate.is_file():
+            continue
+        rel = candidate.relative_to(vault_root.resolve()).as_posix()
+        cursor = await db.execute(
+            "SELECT 1 FROM documents WHERE file_path = ? AND id != ? LIMIT 1",
+            (rel, doc["id"]),
+        )
+        if await cursor.fetchone():
+            continue
+        candidate.unlink(missing_ok=True)
+        return
+
+
 @router.patch("/{doc_id}")
 async def update_doc(
     doc_id: int,
@@ -318,13 +405,26 @@ async def update_doc(
     for field_name in body.model_fields_set:
         value = getattr(body, field_name)
         if field_name == "patient_id" and value is not None:
-            role = await check_patient_access(db, current_user["id"], value)
-            if not role:
-                raise HTTPException(status_code=403, detail="No access to target patient")
+            # Reassigning is a write on the target chart: owner/editor (or
+            # admin) only, same as moving.
+            await require_patient_access(db, value, current_user, write=True)
         updates[field_name] = value
 
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+
+    # The primary event must belong to the document's (new) patient,
+    # otherwise listing the document joins another patient's event title in.
+    effective_patient = updates.get("patient_id", doc.get("patient_id"))
+    if updates.get("event_id") is not None:
+        await require_event_on_patient(db, updates["event_id"], effective_patient)
+    elif "patient_id" in updates and "event_id" not in updates and doc.get("event_id"):
+        cursor = await db.execute(
+            "SELECT patient_id FROM medical_events WHERE id = ?", (doc["event_id"],)
+        )
+        ev = await cursor.fetchone()
+        if ev is None or ev[0] != effective_patient:
+            updates["event_id"] = None
 
     # doctor_name / facility_name are no longer columns — they're accepted as
     # convenience API inputs that resolve to the corresponding FK via the
@@ -486,21 +586,25 @@ async def delete_doc(
     import shutil as _shutil
 
     config = get_config()
+    vault_root = Path(config.vault.root_path)
     raw_file_path = doc.get("file_path")
-    file_path = (Path(config.vault.root_path) / raw_file_path) if raw_file_path else None
+    file_path = _deletable_vault_path(vault_root, raw_file_path)
     if file_path is not None and file_path.exists():
         if file_path.is_dir():
-            _shutil.rmtree(file_path, ignore_errors=True)
+            # Only imaging documents point at a folder. Never remove a
+            # top-level area (``patients/<slug>``, ``inbox/<x>``) or above.
+            if _vault_depth(vault_root, file_path) >= 3:
+                _shutil.rmtree(file_path, ignore_errors=True)
+            else:
+                logger.warning("Refusing to rmtree shallow vault dir for doc %d", doc_id)
         else:
             file_path.unlink()
     elif raw_file_path:
-        # Try inbox with original filename
-        inbox_path = Path(config.vault.inbox_path) / doc["original_filename"]
-        if inbox_path.exists():
-            if inbox_path.is_dir():
-                _shutil.rmtree(inbox_path, ignore_errors=True)
-            else:
-                inbox_path.unlink()
+        # The recorded path is gone (moved by the pipeline or by hand). Look
+        # for the upload in the uploader's inbox folder by its sanitised
+        # name: a single regular file, never a directory, never a path built
+        # from the raw ``original_filename``.
+        await _unlink_inbox_leftover(db, vault_root, doc)
 
     # If this is an imaging study (``imaging_dicom`` or ``imaging_report``),
     # also remove the on-disk DICOM folder and the auxiliary bundle folder
@@ -522,18 +626,22 @@ async def delete_doc(
                 # Layout: patients/{slug}/{year}/{study_folder}, or with an
                 # optional ``imaging/`` segment for older folder layouts.
                 study_folder = study_row[0]
-                study_dir = Path(config.vault.root_path) / study_folder
-                if study_dir.exists() and study_dir.is_dir():
+                study_dir = _deletable_vault_path(vault_root, study_folder)
+                if (
+                    study_dir is not None
+                    and study_dir.is_dir()
+                    and _vault_depth(vault_root, study_dir) >= 3
+                ):
                     _shutil.rmtree(study_dir, ignore_errors=True)
                 # Bundle folder lives at the patient root.
                 parts = study_folder.split("/")
-                if parts and parts[0] in ("patients", "unclassified"):
+                if parts and parts[0] in ("patients", "unclassified") and ".." not in parts:
                     if parts[0] == "patients" and len(parts) >= 2:
                         bundle_root = f"patients/{parts[1]}/imaging-bundles"
                     else:
                         bundle_root = "unclassified/imaging-bundles"
-                    bundle_path = Path(config.vault.root_path) / bundle_root
-                    if bundle_path.exists() and bundle_path.is_dir():
+                    bundle_path = _deletable_vault_path(vault_root, bundle_root)
+                    if bundle_path is not None and bundle_path.is_dir():
                         # Pragmatic compromise: drop the whole bundle root
                         # if NO studies remain for this patient/scope.
                         if parts[0] == "patients":
@@ -585,16 +693,19 @@ async def move_doc(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    # Check access to source patient
-    if doc["patient_id"]:
+    # Source: the caller must be able to write this document at all (admin,
+    # uploader, owner/editor grant). This used to sit inside
+    # ``if doc["patient_id"]:``, so an unclassified (NULL-patient) document
+    # had no source check and anyone could pull it into their own chart.
+    await require_document_access(db, doc, current_user, write=True)
+    # Taking a classified document off a chart stays reserved for its owner.
+    if doc["patient_id"] and current_user.get("role") != "admin":
         role = await check_patient_access(db, current_user["id"], doc["patient_id"])
         if role != "owner":
             raise HTTPException(status_code=403, detail="Only owners can move documents")
 
-    # Check access to target patient
-    target_role = await check_patient_access(db, current_user["id"], body.patient_id)
-    if not target_role:
-        raise HTTPException(status_code=403, detail="No access to target patient")
+    # Target: filing into a chart is a write, so owner/editor (or admin).
+    await require_patient_access(db, body.patient_id, current_user, write=True)
 
     config = get_config()
     vault_root = Path(config.vault.root_path)
@@ -608,8 +719,8 @@ async def move_doc(
     target_slug = target_patient[0]
 
     # Move file on disk
-    old_file = vault_root / doc["file_path"]
-    if old_file.exists():
+    old_file = _deletable_vault_path(vault_root, doc.get("file_path"))
+    if old_file is not None and old_file.exists() and _vault_depth(vault_root, old_file) >= 2:
         from asclepius.pipeline.organizer import build_organized_path
 
         # Get doctor/facility slug for path
@@ -662,15 +773,27 @@ async def move_doc(
             summary_slug=summary_slug,
             uploaded_by_user_id=doc.get("uploaded_by_user_id"),
         )
-        new_dest = vault_root / new_relative
+        try:
+            new_dest = safe_vault_join(vault_root, new_relative)
+        except UnsafePathError:
+            raise HTTPException(status_code=400, detail="Invalid destination path")
         new_dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(old_file), str(new_dest))
-        new_path = str(new_dest.relative_to(vault_root))
+        new_path = new_dest.relative_to(vault_root.resolve()).as_posix()
     else:
         new_path = doc["file_path"]
 
-    # Update DB
-    await update_document_fields(db, doc_id, {"patient_id": body.patient_id, "file_path": new_path})
+    # Update DB. A primary event of the old patient does not follow the
+    # document to another chart.
+    move_updates = {"patient_id": body.patient_id, "file_path": new_path}
+    if doc.get("event_id"):
+        cursor = await db.execute(
+            "SELECT patient_id FROM medical_events WHERE id = ?", (doc["event_id"],)
+        )
+        ev = await cursor.fetchone()
+        if ev is None or ev[0] != body.patient_id:
+            move_updates["event_id"] = None
+    await update_document_fields(db, doc_id, move_updates)
 
     # Update child records
     await move_child_records(db, doc_id, body.patient_id)

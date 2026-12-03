@@ -20,7 +20,7 @@ bundles (.zip). Zip uploads are extracted server-side: the DICM
 preamble at byte 128 of every member is checked, true DICOM files are
 auto-renamed to `.dcm`, and the rest (DICOMDIR / JPEG previews /
 LOCKFILE / VERSION) is filed under `imaging-bundles/`. Default upload
-cap is 1 GB. See [Imaging](/user-guide/imaging) for the full flow.
+cap is 1 GB. See [Imaging](../imaging/) for the full flow.
 
 Uploading for a patient needs the `owner` or `editor` role on that patient
 (or admin); the check runs before the file is written. Documents appear in the
@@ -124,7 +124,7 @@ overflowing and puts Delete a deliberate step away from the everyday actions.
 
 The left panel shows the PDF viewer for PDFs, an inline image for
 JPEG / PNG / TIFF, or, for **imaging documents** (`doc_type =
-'imaging_report'`, see [Imaging](/user-guide/imaging)), the same
+'imaging_report'`, see [Imaging](../imaging/)), the same
 report-PDF slot used on the imaging detail page. When the report is
 attached, the PDF renders inline; when it is a placeholder, the slot
 shows *Upload PDF* / *Pick existing PDF* buttons. The DICOM viewer
@@ -344,6 +344,8 @@ Useful when a file landed in the wrong date or event folder and you
 want to fix it without breaking links to the document detail page.
 
 Access scope is enforced on both endpoints: a user can only move a
-file between two paths their role lets them see. Moves that would land
+file between two paths their role lets them see. The scope is checked on
+the resolved path; any `..` segment, NUL byte or path outside the vault is
+rejected with 400. Moves that would land
 inside the source directory itself are rejected (no infinite-loop
 folders).

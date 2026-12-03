@@ -332,6 +332,10 @@ class PipelineConfig(BaseModel):
     # then a text LLM; "vision_llm" sends page images to a vision LLM for
     # single-step OCR+extraction. Per-document reprocess overrides this.
     default_flow: str = "ocr_llm"
+    # Most PDF pages one document is OCR'd / sent to a vision model for.
+    # Pages past this are skipped (logged), so a crafted many-thousand-page
+    # PDF cannot keep the OCR worker busy indefinitely.
+    max_ocr_pages: int = 500
 
 
 class ShareConfig(BaseModel):

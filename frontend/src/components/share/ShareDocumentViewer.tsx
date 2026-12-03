@@ -18,7 +18,6 @@ import SelectionOverlay, {
 } from "@/components/viewer/SelectionOverlay";
 import IconButton from "@/components/ui/IconButton";
 
-import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import "@/lib/pdfWorker";
 
@@ -531,7 +530,9 @@ export default function ShareDocumentViewer({
                     ? { width: containerWidth }
                     : { scale: 1.0 })}
                 renderTextLayer={!selectionMode}
-                renderAnnotationLayer={!selectionMode}
+                // Off: a document's own link/form annotations would become
+                // clickable overlays (phishing links planted in an upload).
+                renderAnnotationLayer={false}
                 onRenderSuccess={handlePageRenderSuccess}
                 onLoadSuccess={(p) => {
                   if (p?.originalWidth) setPageOriginalWidth(p.originalWidth);

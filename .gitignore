@@ -44,6 +44,11 @@ config/settings.yaml
 # Vault data (never commit patient data)
 /vault/
 
+# Doctor-share export and state (shared files, share-settings.yaml with
+# SMTP and provider credentials)
+/share-export/
+/share-state/
+
 # SQLite databases
 *.sqlite
 *.db

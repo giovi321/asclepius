@@ -176,6 +176,21 @@ async def _start_share_export():
     return asyncio.create_task(run_reconcile_loop())
 
 
+async def _prepare_share_state() -> None:
+    """Share mode: create the state store schema. A failure is logged and
+    the app still starts; the share connection retries the schema on every
+    request, and until the export exists every share reads as invalid."""
+    from asclepius.share.export import _describe
+    from asclepius.share.state import ensure_state_schema
+
+    try:
+        await ensure_state_schema()
+    except Exception as exc:
+        logging.getLogger("asclepius").error(
+            "Share state store not ready at start: %s", _describe(exc)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: startup and shutdown."""
@@ -183,17 +198,22 @@ async def lifespan(app: FastAPI):
     mode = _get_mode()
     logging.getLogger("asclepius").info("Starting Asclepius in %s mode", mode)
 
-    # Ensure vault directories exist
-    for dir_path in [
-        config.vault.root_path,
-        config.vault.inbox_path,
-        config.vault.patients_path,
-        config.vault.unclassified_path,
-    ]:
-        Path(dir_path).mkdir(parents=True, exist_ok=True)
+    if mode == "core":
+        # Ensure vault directories exist
+        for dir_path in [
+            config.vault.root_path,
+            config.vault.inbox_path,
+            config.vault.patients_path,
+            config.vault.unclassified_path,
+        ]:
+            Path(dir_path).mkdir(parents=True, exist_ok=True)
 
-    # Initialize database
-    await initialize_database(config.database.path)
+        # Initialize database
+        await initialize_database(config.database.path)
+    else:
+        # Share mode has no core database and no vault (read-only root,
+        # only the export and state mounts): create the state schema.
+        await _prepare_share_state()
 
     # Note: no default admin user is created — the setup wizard handles first-user creation
 

@@ -17,7 +17,12 @@ from datetime import datetime
 
 import aiosqlite
 
-from asclepius.share.atrest import decrypt_secret, encrypt_secret, otp_digest
+from asclepius.share.atrest import (
+    decrypt_otp_clear,
+    encrypt_otp_clear,
+    otp_digest,
+    otp_digest_is_current,
+)
 from asclepius.share.tokens import (
     generate_otp_code,
     in_minutes,
@@ -98,7 +103,7 @@ async def issue_otp(
         (share_id,),
     )
     code = generate_otp_code()
-    stored_clear: str | None = None if delivery == "email" else encrypt_secret(code)
+    stored_clear: str | None = None if delivery == "email" else encrypt_otp_clear(code)
     await db.execute(
         """INSERT INTO otps
               (share_id, otp_hash, otp_clear, expires_at)
@@ -251,7 +256,14 @@ async def verify_otp(
         return False
     otp_id, otp_hash, expires_at, attempts, consumed_at = row
     now = utcnow_iso()
-    if expires_at < now or attempts >= max_attempts or consumed_at is not None:
+    # A digest made under another share key (or the core key before the
+    # share key existed) can never match: burn it like an expired code.
+    if (
+        expires_at < now
+        or attempts >= max_attempts
+        or consumed_at is not None
+        or not otp_digest_is_current(otp_hash)
+    ):
         # Burn the row regardless — no replay through stale state.
         await db.execute(
             """UPDATE otps
@@ -300,7 +312,7 @@ async def get_active_otp_clear(db: aiosqlite.Connection, share_id: int) -> dict 
     row = await cursor.fetchone()
     if not row:
         return None
-    code = decrypt_secret(row[0])
+    code = decrypt_otp_clear(row[0])
     if code is None:
         return None
     return {

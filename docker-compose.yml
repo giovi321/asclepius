@@ -12,6 +12,12 @@ services:
     volumes:
       - ${ASCLEPIUS_VAULT_PATH:-./vault}:/data/vault
       - ${ASCLEPIUS_DATA_PATH:-./data}:/data/config
+      # Share export (written by core, read-only in the share container)
+      # and share state (written by both). Directories, never single
+      # files: core replaces export.sqlite and share-settings.yaml by
+      # rename, which a single-file bind mount would not see.
+      - ${ASCLEPIUS_SHARE_EXPORT_PATH:-./share-export}:/data/share-export
+      - ${ASCLEPIUS_SHARE_STATE_PATH:-./share-state}:/data/share-state
     environment:
       - TZ=${TZ:-Europe/Zurich}
       # PUID/PGID make the in-container unprivileged user match the host
@@ -30,6 +36,11 @@ services:
       - ASCLEPIUS_CONFIG_PATH=/data/config/settings.yaml
       - ASCLEPIUS_DB_PATH=/data/config/asclepius.sqlite
       - ASCLEPIUS_SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set — see .env.example}
+      # Independent of SECRET_KEY. Keys the share OTPs; core needs it to
+      # read a manual OTP back to the admin.
+      - ASCLEPIUS_SHARE_SECRET_KEY=${SHARE_SECRET_KEY:?SHARE_SECRET_KEY must be set, see .env.example}
+      - ASCLEPIUS_SHARE_EXPORT_DIR=/data/share-export
+      - ASCLEPIUS_SHARE_STATE_DIR=/data/share-state
       - ASCLEPIUS_ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ASCLEPIUS_GOOGLE_VISION_KEY=${GOOGLE_VISION_KEY:-}
       # Run mode: ``core`` mounts every router and runs the pipeline watcher.
@@ -68,26 +79,29 @@ services:
       - SETUID
       - SETGID
 
-  # Public-facing share surface. Same image as ``asclepius-core`` and the
-  # same SQLite database, but only ``/api/share/*`` and the ``/share/...``
-  # SPA paths are reachable, and it serves the share-only frontend build.
-  # Bind this port behind your TLS reverse proxy (nginx/traefik/apache)
-  # and keep ``asclepius-core`` on the LAN.
+  # Public-facing share surface. Same image as ``asclepius-core``, but only
+  # ``/api/share/*`` and the ``/share/...`` SPA paths are reachable, and it
+  # serves the share-only frontend build. Bind this port behind your TLS
+  # reverse proxy (nginx/traefik/apache) and keep ``asclepius-core`` on the
+  # LAN.
+  #
+  # Isolated from core's data:
+  #   - no core database, no vault, no settings.yaml, no SECRET_KEY. It
+  #     reads the export core builds (active shares only, allowlisted
+  #     fields, copies of the shared files, and share-settings.yaml with
+  #     the config subset it needs) from a read-only mount, and keeps its
+  #     own sessions, OTPs, audit rows and region thumbnails in the share
+  #     state directory, which core reads and ingests.
+  #   - its own network ``share_net``: no route to ``asclepius-core``.
+  #     It still has egress for SMTP and the translation providers.
   #
   # Hardened because it is the internet-facing service:
   #   - runs directly as ${PUID}:${PGID} (no root entrypoint, no gosu), so
   #     ``cap_drop: ALL`` + ``no-new-privileges`` work without exceptions.
-  #     The host data/vault dirs must already belong to that UID/GID:
-  #     ``chown -R 1000:1000 <data> <vault>`` (core's entrypoint does this
-  #     on its own start).
+  #     The host share-export and share-state dirs must already belong to
+  #     that UID/GID: ``chown 1000:1000 <share-export> <share-state>``
+  #     (core's entrypoint does this on its own start).
   #   - read-only root filesystem, tmpfs /tmp.
-  #   - vault mounted read-only, except ``region_translations/`` where the
-  #     doctor's region thumbnails are written.
-  #   - settings.yaml mounted read-only over the data dir. The data dir
-  #     itself stays writable: SQLite needs it for the DB, its WAL/SHM
-  #     files and the share's sessions, OTPs and audit rows.
-  # The full database is still mounted; a minimal export DB for this
-  # container is a separate change.
   asclepius-share:
     image: asclepius
     build:
@@ -104,27 +118,24 @@ services:
     cap_drop:
       - ALL
     volumes:
-      - ${ASCLEPIUS_VAULT_PATH:-./vault}:/data/vault:ro
-      - ${ASCLEPIUS_VAULT_PATH:-./vault}/region_translations:/data/vault/region_translations
-      - ${ASCLEPIUS_DATA_PATH:-./data}:/data/config
-      - ${ASCLEPIUS_DATA_PATH:-./data}/settings.yaml:/data/config/settings.yaml:ro
+      - ${ASCLEPIUS_SHARE_EXPORT_PATH:-./share-export}:/data/share-export:ro
+      - ${ASCLEPIUS_SHARE_STATE_PATH:-./share-state}:/data/share-state
     environment:
       - TZ=${TZ:-Europe/Zurich}
       - ASCLEPIUS_ENV=${ASCLEPIUS_ENV:-production}
       - ASCLEPIUS_COOKIE_SECURE=${ASCLEPIUS_COOKIE_SECURE:-1}
       - ASCLEPIUS_BIND_HOST=${ASCLEPIUS_BIND_HOST:-0.0.0.0}
       - ASCLEPIUS_BIND_PORT=${ASCLEPIUS_BIND_PORT:-8000}
-      - ASCLEPIUS_VAULT_PATH=/data/vault
-      - ASCLEPIUS_CONFIG_PATH=/data/config/settings.yaml
-      - ASCLEPIUS_DB_PATH=/data/config/asclepius.sqlite
-      # Share container needs the same SECRET_KEY as core so token hashes,
-      # OTP hashes, encrypted share secrets and signed cookies validate
-      # across both processes.
-      - ASCLEPIUS_SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set — see .env.example}
-      # Region translation runs in-process here, so it needs the OCR/LLM
-      # keys of the providers the admin picked for translation. Provider
-      # credentials saved in settings.yaml are read from there; these env
-      # keys are only the legacy fallback. Set SHARE_ANTHROPIC_API_KEY /
+      # The only secret key this container holds. It refuses to start if
+      # ASCLEPIUS_SECRET_KEY (the core key) is set here.
+      - ASCLEPIUS_SHARE_SECRET_KEY=${SHARE_SECRET_KEY:?SHARE_SECRET_KEY must be set, see .env.example}
+      - ASCLEPIUS_SHARE_EXPORT_DIR=/data/share-export
+      - ASCLEPIUS_SHARE_STATE_DIR=/data/share-state
+      # Written by core; reloaded here when core replaces it.
+      - ASCLEPIUS_CONFIG_PATH=/data/share-export/share-settings.yaml
+      # Region translation runs in-process here. share-settings.yaml carries
+      # the credentials of the providers the translate path can pick; these
+      # env keys are only the legacy fallback. Set SHARE_ANTHROPIC_API_KEY /
       # SHARE_GOOGLE_VISION_KEY (even to an empty value) to give this
       # container different keys than core, or none.
       - ASCLEPIUS_ANTHROPIC_API_KEY=${SHARE_ANTHROPIC_API_KEY-${ANTHROPIC_API_KEY:-}}
@@ -136,6 +147,13 @@ services:
       - ASCLEPIUS_SHARE_PUBLIC_URL=${ASCLEPIUS_SHARE_PUBLIC_URL:-}
       - FORWARDED_ALLOW_IPS=${FORWARDED_ALLOW_IPS:-*}
       - ASCLEPIUS_TRUSTED_PROXY_COUNT=${ASCLEPIUS_TRUSTED_PROXY_COUNT:-1}
+    networks:
+      - share_net
     restart: unless-stopped
     depends_on:
       - asclepius-core
+
+# ``asclepius-core`` stays on the default network only, so the share
+# container cannot reach it.
+networks:
+  share_net: {}

@@ -15,7 +15,7 @@ The bundled `docker-compose.yml` runs one image in two modes:
 
 What a doctor can reach inside a share is narrow by design: the documents listed on the share, rendered with a watermark; lab, medication and vaccination rows through a column allow-list; region translations made through that same share, returned as translation only. The doctor cannot send free text to a language model: the only model input is the OCR'd content of the rectangle they frame, capped at `share.region_max_area_fraction` of the page. See [Doctor shares → Security model](../doctor-shares/#security-model) and [Region translation hardening](../doctor-shares/#region-translation-hardening).
 
-Both containers still mount the same SQLite database and vault. The share container gets the vault read-only (except `region_translations/`), `settings.yaml` read-only, and its own optional API keys (`SHARE_ANTHROPIC_API_KEY`, `SHARE_GOOGLE_VISION_KEY`), so you can give it only the provider key that region translation needs.
+The share container does not mount the core database, the vault, `settings.yaml` or `SECRET_KEY`. Core writes it a read-only export of the active shares (allow-listed fields and copies of the shared files) and a `share-settings.yaml` with only the share, SMTP and translation settings and the providers region translation can use. The share container writes doctor audit rows and region translations to its own state directory, which core reads back. It runs on a separate Docker network with no route to core, and holds only `SHARE_SECRET_KEY`. See [Doctor shares → Publishing the share surface](../doctor-shares/#publishing-the-share-surface-to-the-internet).
 
 ## Authentication
 
@@ -40,7 +40,7 @@ A local account is bound to the identity's issuer and subject (`iss`, `sub`), no
 
 A share needs two things: the link, which carries a 32-byte random token, and a 6-digit one-time code delivered separately (read out by you, or emailed to the address recorded on the share). Codes expire after `share.otp_ttl_minutes`. Every `share.share_lockout_after_failed` consecutive wrong codes (default 3) lock the share for `share.share_lockout_minutes` (default 15), and `share.share_revoke_after_failed` wrong codes (default 10) revoke it. A verified session is absolute (default 2 hours), one device at a time, and uses its own cookie scoped to `/api/share`.
 
-In the database, the share token is stored as a SHA-256 plus an encrypted copy for the admin's copy-link action, manual codes are encrypted, code hashes are keyed, and doctor sessions are stored as the SHA-256 of the cookie. The keys are derived from `SECRET_KEY`. Emailed codes are never stored in plaintext. See [Doctor shares → Share-level lockout](../doctor-shares/#share-level-lockout).
+In the database, the share token is stored as a SHA-256 plus an encrypted copy for the admin's copy-link action, manual codes are encrypted, code hashes are keyed, and doctor sessions are stored as the SHA-256 of the cookie. The share-link copy is encrypted with a key derived from `SECRET_KEY`, which only core holds; code hashes and manual codes use keys derived from `SHARE_SECRET_KEY`. Emailed codes are never stored in plaintext. See [Doctor shares → Share-level lockout](../doctor-shares/#share-level-lockout).
 
 ## Authorisation
 
@@ -99,9 +99,9 @@ The client IP used for the login rate limit, the share rate limits and the audit
 
 ## Secrets and production checks
 
-- `SECRET_KEY` in `.env` (passed to the app as `ASCLEPIUS_SECRET_KEY`) signs sessions and OIDC state and derives the keys that protect share secrets. With `ASCLEPIUS_ENV=production` (the default) the app refuses to start when the key is shorter than 32 characters, is an example value shipped in the repo, or contains a placeholder marker such as `REPLACE_ME` or `change-me`. It also refuses to start with Secure cookies off
+- `SECRET_KEY` in `.env` (passed to the app as `ASCLEPIUS_SECRET_KEY`) signs sessions and OIDC state and encrypts the stored copy of each share link. `SHARE_SECRET_KEY` keys the share codes; core refuses to start in production without it or with one equal to `SECRET_KEY`, and the share container refuses to start if it is handed `SECRET_KEY`. With `ASCLEPIUS_ENV=production` (the default) the app refuses to start when the key is shorter than 32 characters, is an example value shipped in the repo, or contains a placeholder marker such as `REPLACE_ME` or `change-me`. It also refuses to start with Secure cookies off
 - Production does not serve `/openapi.json`, `/docs` or `/redoc`
-- Back up `SECRET_KEY` with the database; see [Backup and restore](../backup-restore/#what-to-back-up)
+- Back up `SECRET_KEY` and `SHARE_SECRET_KEY` with the database; see [Backup and restore](../backup-restore/#what-to-back-up)
 
 ## Dependencies
 

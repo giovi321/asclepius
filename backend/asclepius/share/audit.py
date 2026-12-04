@@ -85,19 +85,20 @@ async def list_audit(db: aiosqlite.Connection, share_id: int, limit: int = 200) 
 
 
 async def list_pending_state_audit(
-    state_db: aiosqlite.Connection, share_id: int, limit: int = 200
+    state_db: aiosqlite.Connection, share_id: int, after_id: int, limit: int = 200
 ) -> list[dict]:
-    """State-store audit rows of a share that core has not ingested yet,
-    newest first. Their ``id`` is negated so it never collides with a core
-    row id in the merged admin listing."""
+    """State-store audit rows of a share that core has not ingested yet
+    (``id > after_id``, the core ingest cursor), newest first. Their ``id``
+    is negated so it never collides with a core row id in the merged admin
+    listing."""
     cursor = await state_db.execute(
         """SELECT -id AS id, action, session_id, document_id, client_ip, user_agent,
                   detail, created_at
              FROM audit
             WHERE share_id = ?
-              AND id > COALESCE((SELECT last_id FROM ingest_cursor WHERE name = 'audit'), 0)
+              AND id > ?
             ORDER BY audit.id DESC
             LIMIT ?""",
-        (share_id, limit),
+        (share_id, after_id, limit),
     )
     return _decode(await cursor.fetchall())

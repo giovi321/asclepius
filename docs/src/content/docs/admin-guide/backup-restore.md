@@ -8,7 +8,7 @@ Three things make up the entire Asclepius state. With the bundled `docker-compos
 
 1. **`vault/`** (`ASCLEPIUS_VAULT_PATH`), all documents, organized files, imaging studies and the scheduled backups
 2. **`data/`** (`ASCLEPIUS_DATA_PATH`), the SQLite database `asclepius.sqlite` and `settings.yaml`
-3. **`SECRET_KEY`** from `.env`. Besides signing sessions, it derives the key that encrypts the stored copy of each share link and manual share code; a restored database with a different key loses the admin's copy-link and code read-back for existing shares
+3. **`SECRET_KEY`** and **`SHARE_SECRET_KEY`** from `.env`. Besides signing sessions, `SECRET_KEY` encrypts the stored copy of each share link; `SHARE_SECRET_KEY` keys the share codes. A restored database with a different `SECRET_KEY` loses the admin's copy-link for existing shares; a different `SHARE_SECRET_KEY` burns pending manual codes
 
 Back up all three regularly. The examples below use these default paths.
 
@@ -152,7 +152,7 @@ A database-only restore will restore all metadata but the actual document files 
 1. Stop the application: `docker compose stop`
 2. Restore the vault: `cp -a /backup/asclepius/vault/ vault/`
 3. Restore the database and settings: `cp -a /backup/asclepius/data/ data/`
-4. Restore `SECRET_KEY` in `.env` from the backup
+4. Restore `SECRET_KEY` and `SHARE_SECRET_KEY` in `.env` from the backup
 5. Start the application: `docker compose up -d`
 
 The containers run as `PUID:PGID` (default `1000:1000`), and `asclepius-share` cannot fix ownership itself, so make sure the restored directories belong to that UID/GID (`chown -R 1000:1000 vault data`).
@@ -172,5 +172,5 @@ To move Asclepius to a new server:
 
 1. Create a full backup on the old server
 2. Install Asclepius on the new server
-3. Copy the `vault/` and `data/` directories and `.env` (for `SECRET_KEY`) to the new server
+3. Copy the `vault/` and `data/` directories and `.env` (for `SECRET_KEY` and `SHARE_SECRET_KEY`) to the new server
 4. Start the application

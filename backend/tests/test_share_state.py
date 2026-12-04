@@ -411,6 +411,9 @@ def test_ingestion_copies_valid_rows_and_rejects_forged_ones(share_app, caplog):
             "SELECT id, share_id, document_id, translated_text, thumbnail_path"
             " FROM region_translations"
         ).fetchall()
+        cursor = core.execute(
+            "SELECT last_id FROM share_ingest_cursor WHERE name = 'audit'"
+        ).fetchone()
     finally:
         core.close()
     assert len(rows) == 1
@@ -422,7 +425,6 @@ def test_ingestion_copies_valid_rows_and_rejects_forged_ones(share_app, caplog):
     state = _state_db()
     try:
         core_ids = dict(state.execute("SELECT id, core_id FROM region_translations").fetchall())
-        cursor = state.execute("SELECT last_id FROM ingest_cursor WHERE name = 'audit'").fetchone()
         max_audit = state.execute("SELECT MAX(id) FROM audit").fetchone()[0]
     finally:
         state.close()

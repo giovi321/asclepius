@@ -60,7 +60,10 @@ The backend reads only `ASCLEPIUS_`-prefixed names. The compose file maps a few 
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ASCLEPIUS_SECRET_KEY` | Signs sessions and derives the keys that protect share secrets. Set it as `SECRET_KEY` in `.env`: compose refuses to start without it. In production the app refuses to start when the key is shorter than 32 characters or is one of the example values (anything containing `REPLACE_ME`, `change-me` and similar) | none |
+| `ASCLEPIUS_SECRET_KEY` | Core key: signs sessions; never given to the share container. Set it as `SECRET_KEY` in `.env`: compose refuses to start without it. In production the app refuses to start when the key is shorter than 32 characters or is one of the example values (anything containing `REPLACE_ME`, `change-me` and similar) | none |
+| `ASCLEPIUS_SHARE_SECRET_KEY` | Doctor-share key, independent of `ASCLEPIUS_SECRET_KEY`; set on both services (compose maps `SHARE_SECRET_KEY`). Required in production | |
+| `ASCLEPIUS_SHARE_EXPORT_DIR` / `ASCLEPIUS_SHARE_STATE_DIR` | In-container share export and state directories | siblings of the database directory |
+| `ASCLEPIUS_SHARE_EXPORT_PATH` / `ASCLEPIUS_SHARE_STATE_PATH` | Host directories compose mounts there (create and `chown 1000:1000` them) | `./share-export`, `./share-state` |
 | `ASCLEPIUS_ANTHROPIC_API_KEY` | Populates the Claude credential/provider `api_key` if one exists | |
 | `ASCLEPIUS_OLLAMA_URL` | Populates the Ollama credential/provider `base_url` if one exists | |
 | `ASCLEPIUS_GOOGLE_VISION_KEY` | Populates `ocr.google_vision_key` and flips `cloud_ocr_enabled` on | |
@@ -87,6 +90,7 @@ Example `.env` file:
 
 ```env
 SECRET_KEY=<output of: python -c "import secrets; print(secrets.token_urlsafe(48))">
+SHARE_SECRET_KEY=<a second, separately generated value>
 ANTHROPIC_API_KEY=sk-ant-api03-...
 TZ=Europe/Zurich
 ```
@@ -129,10 +133,10 @@ The default `docker-compose.yml` mounts two host directories into `asclepius-cor
 | `./vault` (`ASCLEPIUS_VAULT_PATH`) | `/data/vault` | Documents, organized files, imaging studies, scheduled backups |
 | `./data` (`ASCLEPIUS_DATA_PATH`) | `/data/config` | SQLite database and `settings.yaml` |
 
-`asclepius-share` mounts the vault read-only (except `region_translations/`) and `settings.yaml` read-only; see [Doctor shares → Deployment checklist](../../admin-guide/doctor-shares/#deployment-checklist) for the host preparation it needs.
+`asclepius-share` mounts only `./share-export` (read-only) and `./share-state`, never the vault, the database or `settings.yaml`; see [Doctor shares → Deployment checklist](../../admin-guide/doctor-shares/#deployment-checklist) for the host preparation it needs.
 
 :::tip[Back up the vault]
-The `vault/` directory holds your documents and `data/` holds the SQLite database and `settings.yaml`. Include both in your backup strategy, and keep a copy of `SECRET_KEY`: the stored copies of share links and manual share codes are encrypted with a key derived from it. You can also download a database backup from the Settings page in the web UI.
+The `vault/` directory holds your documents and `data/` holds the SQLite database and `settings.yaml`. Include both in your backup strategy, and keep a copy of `SECRET_KEY` and `SHARE_SECRET_KEY`: the stored copies of share links and manual share codes are encrypted with keys derived from them. `./share-export` needs no backup: core rebuilds it. `./share-state` holds only the doctor rows core has not copied yet; core copies them every few seconds. You can also download a database backup from the Settings page in the web UI.
 
 :::
 

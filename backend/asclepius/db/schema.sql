@@ -699,6 +699,15 @@ CREATE TABLE IF NOT EXISTS document_share_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_document_share_audit_share ON document_share_audit(share_id, id DESC);
 
+-- Ingestion cursors over the share state store (share/ingest.py): the last
+-- state row id core copied, per state table. Kept in core so the share
+-- container cannot rewind them.
+CREATE TABLE IF NOT EXISTS share_ingest_cursor (
+    name TEXT PRIMARY KEY,
+    last_id INTEGER NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Compat view for external tooling that expects doctor_name / facility_name / patient_name
 -- columns on the documents table.
 CREATE VIEW IF NOT EXISTS documents_with_names AS

@@ -143,7 +143,8 @@ class HashedAssets(StaticFiles):
 
 async def _start_share_export():
     """Core mode: create the share export and state directories, ensure
-    the state schema and start the export reconcile loop.
+    the state schema, copy the live state of existing shares into it once,
+    and start the reconcile loop (state ingestion plus export builds).
 
     A failure here is logged and leaves core running without the loop:
     nothing on the core side depends on the export.
@@ -162,6 +163,16 @@ async def _start_share_export():
     except Exception as exc:
         log.error("Share export disabled, cannot prepare its directories: %s", _describe(exc))
         return None
+    try:
+        from asclepius.db.connection import open_db
+        from asclepius.db.init import _run_once
+        from asclepius.share.core_sync import LEGACY_STATE_COPY_KEY, copy_legacy_state
+
+        async with open_db(get_config().database.path) as db:
+            await _run_once(db, LEGACY_STATE_COPY_KEY, copy_legacy_state)
+    except Exception as exc:
+        # Retried at the next start: the marker is only written on success.
+        log.error("Copy of existing share state failed: %s", _describe(exc))
     return asyncio.create_task(run_reconcile_loop())
 
 

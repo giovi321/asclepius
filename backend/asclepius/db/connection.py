@@ -52,7 +52,9 @@ async def _apply_pragmas(db: aiosqlite.Connection) -> None:
 
 
 @asynccontextmanager
-async def open_db(path: str | None = None) -> AsyncGenerator[aiosqlite.Connection, None]:
+async def open_db(
+    path: str | None = None, *, uri: bool = False
+) -> AsyncGenerator[aiosqlite.Connection, None]:
     """Open a PRAGMA-correct aiosqlite connection.
 
     The single entry point for opening a connection *outside* the request
@@ -60,10 +62,13 @@ async def open_db(path: str | None = None) -> AsyncGenerator[aiosqlite.Connectio
     scripts. Use this instead of a bare ``aiosqlite.connect`` so foreign-key
     cascades fire and writers respect the busy timeout. Within a request,
     depend on :func:`get_db` instead.
+
+    ``uri=True`` opens ``path`` as a ``file:`` URI, which SQLite also needs
+    before the connection may ``ATTACH`` another database by URI.
     """
     if path is None:
         path = _db_path or get_config().database.path
-    async with aiosqlite.connect(path) as db:
+    async with aiosqlite.connect(path, uri=uri) as db:
         await _apply_pragmas(db)
         yield db
 

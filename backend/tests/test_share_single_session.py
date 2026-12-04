@@ -1,12 +1,15 @@
 """Tests for the single-session-per-share constraint and the queue.
 
 Reuses the ``share_app`` fixture from ``conftest.py`` and the ``_seed``
-helper from ``test_share_e2e.py``.
+helper from ``test_share_e2e.py``. Doctor sessions live in the share
+state store (``state.sqlite``), so the tests that backdate a session edit
+that file.
 """
 
 from __future__ import annotations
 
-from tests.test_share_e2e import _seed
+from asclepius.share.paths import state_db_path
+from tests.test_share_e2e import _build_export, _seed
 
 
 def _admin_cookies(seed: dict) -> dict:
@@ -173,10 +176,10 @@ def test_idle_timeout_frees_slot(share_app, monkeypatch):
         # Manually backdate last_seen_at so the session looks idle.
         import sqlite3
 
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(state_db_path()))
         try:
             conn.execute(
-                "UPDATE document_share_sessions "
+                "UPDATE sessions "
                 "SET last_seen_at = datetime('now', '-30 minutes') "
                 "WHERE share_id = ?",
                 (share_id,),
@@ -211,17 +214,17 @@ def test_heartbeat_bumps_last_seen(share_app):
         _verify_otp(client, token, _fetch_active_otp(client, share_id, seed))
 
         # Backdate within the idle window so heartbeat still fires.
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(state_db_path()))
         try:
             conn.execute(
-                "UPDATE document_share_sessions "
+                "UPDATE sessions "
                 "SET last_seen_at = datetime('now', '-2 minutes') "
                 "WHERE share_id = ?",
                 (share_id,),
             )
             conn.commit()
             before = conn.execute(
-                "SELECT last_seen_at FROM document_share_sessions WHERE share_id = ?",
+                "SELECT last_seen_at FROM sessions WHERE share_id = ?",
                 (share_id,),
             ).fetchone()[0]
         finally:
@@ -236,10 +239,10 @@ def test_heartbeat_bumps_last_seen(share_app):
         assert res.json()["active"] is True
         assert len(res.json()["session_tag"]) == 16
 
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(state_db_path()))
         try:
             after = conn.execute(
-                "SELECT last_seen_at FROM document_share_sessions WHERE share_id = ?",
+                "SELECT last_seen_at FROM sessions WHERE share_id = ?",
                 (share_id,),
             ).fetchone()[0]
         finally:
@@ -278,10 +281,10 @@ def test_heartbeat_reports_inactive_without_4xx(share_app):
         # Session idle past the threshold: inactive, not resurrected.
         import sqlite3
 
-        conn = sqlite3.connect(str(db_path))
+        conn = sqlite3.connect(str(state_db_path()))
         try:
             conn.execute(
-                "UPDATE document_share_sessions "
+                "UPDATE sessions "
                 "SET last_seen_at = datetime('now', '-30 minutes') "
                 "WHERE share_id = ?",
                 (share_id,),
@@ -315,7 +318,9 @@ def test_me_and_heartbeat_share_a_session_tag(share_app):
 
 def test_missing_vault_file_reports_no_file(share_app):
     """``has_file`` reflects the disk, so the UI never requests a file
-    that would only answer an error."""
+    that would only answer an error. The share reads the export's copy of
+    the file; a vault file that disappears leaves the export at the next
+    build (the reconcile loop, run here directly)."""
     from fastapi.testclient import TestClient
 
     app, vault, db_path = share_app
@@ -331,6 +336,7 @@ def test_missing_vault_file_reports_no_file(share_app):
         for f in vault.rglob("*"):
             if f.is_file() and f.suffix.lower() in {".pdf", ".png", ".jpg"}:
                 f.unlink()
+        _build_export(db_path)
         doc = client.get(f"/api/share/documents/{seed['doc_id']}", headers=_csrf())
         assert doc.json()["has_file"] is False
         res = client.get(f"/api/share/documents/{seed['doc_id']}/file", headers=_csrf())

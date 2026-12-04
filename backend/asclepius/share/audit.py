@@ -2,6 +2,11 @@
 
 Leaf module (only depends on stdlib + aiosqlite) so any other share
 module can import it without a circular dependency.
+
+The share surface writes its audit rows into the share state store
+(``audit``). Core copies them into ``document_share_audit`` during
+ingestion (:mod:`asclepius.share.ingest`); the admin listing reads the
+core rows plus the state rows not ingested yet.
 """
 
 from __future__ import annotations
@@ -24,10 +29,11 @@ async def write_audit(
     user_agent: str | None = None,
     detail: dict | None = None,
 ) -> None:
-    """Append a row to ``document_share_audit``. Best-effort; never raises."""
+    """Append a row to the state store's ``audit`` table. Best-effort;
+    never raises. ``db`` is the share connection (or a state connection)."""
     try:
         await db.execute(
-            """INSERT INTO document_share_audit
+            """INSERT INTO audit
                   (share_id, session_id, action, document_id,
                    client_ip, user_agent, detail)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -50,7 +56,22 @@ async def write_audit(
 # ── Audit listing for admin ──────────────────────────────────────
 
 
+def _decode(rows) -> list[dict]:
+    out: list[dict] = []
+    for r in rows:
+        item = dict(r)
+        # Best-effort: parse stored JSON detail back into a dict for clients.
+        if item.get("detail"):
+            try:
+                item["detail"] = json.loads(item["detail"])
+            except json.JSONDecodeError:
+                pass
+        out.append(item)
+    return out
+
+
 async def list_audit(db: aiosqlite.Connection, share_id: int, limit: int = 200) -> list[dict]:
+    """Ingested audit rows of a share from the core DB, newest first."""
     cursor = await db.execute(
         """SELECT id, action, session_id, document_id, client_ip, user_agent,
                   detail, created_at
@@ -60,14 +81,23 @@ async def list_audit(db: aiosqlite.Connection, share_id: int, limit: int = 200) 
             LIMIT ?""",
         (share_id, limit),
     )
-    rows: list[dict] = []
-    for r in await cursor.fetchall():
-        item = dict(r)
-        # Best-effort: parse stored JSON detail back into a dict for clients.
-        if item.get("detail"):
-            try:
-                item["detail"] = json.loads(item["detail"])
-            except json.JSONDecodeError:
-                pass
-        rows.append(item)
-    return rows
+    return _decode(await cursor.fetchall())
+
+
+async def list_pending_state_audit(
+    state_db: aiosqlite.Connection, share_id: int, limit: int = 200
+) -> list[dict]:
+    """State-store audit rows of a share that core has not ingested yet,
+    newest first. Their ``id`` is negated so it never collides with a core
+    row id in the merged admin listing."""
+    cursor = await state_db.execute(
+        """SELECT -id AS id, action, session_id, document_id, client_ip, user_agent,
+                  detail, created_at
+             FROM audit
+            WHERE share_id = ?
+              AND id > COALESCE((SELECT last_id FROM ingest_cursor WHERE name = 'audit'), 0)
+            ORDER BY audit.id DESC
+            LIMIT ?""",
+        (share_id, limit),
+    )
+    return _decode(await cursor.fetchall())

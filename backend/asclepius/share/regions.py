@@ -6,8 +6,11 @@ the doctor's own listing and thumbnail lookup, and where thumbnails live
 on disk. Every query is scoped by ``share_id``, so a doctor only ever
 reads rows made through their own share.
 
-Today the rows live in the core ``region_translations`` table and the
-thumbnails under ``<vault>/region_translations/<doc_id>/``. Admin-made
+The rows live in the share state store's ``region_translations`` table
+and the thumbnails under ``<state dir>/thumbnails/<share_id>/<doc_id>/``.
+The job sets ``finished_at`` when it is done (translated or failed); core
+then ingests the row into its own ``region_translations`` and copies the
+thumbnail into the vault (:mod:`asclepius.share.ingest`). Admin-made
 translations (``share_id`` NULL) do not go through this module.
 """
 
@@ -18,12 +21,12 @@ from pathlib import Path
 
 import aiosqlite
 
-from asclepius.config import AppConfig, get_config
+from asclepius.share.paths import state_dir
 from asclepius.util.paths import safe_vault_join
 
 logger = logging.getLogger(__name__)
 
-_THUMB_SUBDIR = "region_translations"
+_THUMB_SUBDIR = "thumbnails"
 
 
 # ── Route side ───────────────────────────────────────────────────
@@ -105,27 +108,22 @@ async def get_region_thumbnail_path(
 # ── Thumbnail files ──────────────────────────────────────────────
 
 
-def _thumb_root(config: AppConfig | None) -> Path:
-    cfg = config or get_config()
-    return Path(cfg.vault.root_path)
-
-
-def resolve_thumbnail(rel_path: str, config: AppConfig | None = None) -> Path:
-    """Disk path of a stored thumbnail path.
+def resolve_thumbnail(rel_path: str) -> Path:
+    """Disk path of a stored thumbnail path (relative to the state dir).
 
     Raises :class:`asclepius.util.paths.UnsafePathError` when the path
-    escapes the thumbnail root. The returned path may not exist."""
-    return safe_vault_join(_thumb_root(config), rel_path)
+    escapes the state directory. The returned path may not exist."""
+    return safe_vault_join(state_dir(), rel_path)
 
 
-def thumbnail_dir(share_id: int, doc_id: int, config: AppConfig | None = None) -> Path:
+def thumbnail_dir(share_id: int, doc_id: int) -> Path:
     """Directory the translate job writes a share region's thumbnail to."""
-    return _thumb_root(config) / _THUMB_SUBDIR / str(doc_id)
+    return state_dir() / _THUMB_SUBDIR / str(share_id) / str(doc_id)
 
 
 def thumbnail_relpath(share_id: int, doc_id: int, name: str) -> str:
     """Stored form of a thumbnail written to :func:`thumbnail_dir`."""
-    return (Path(_THUMB_SUBDIR) / str(doc_id) / name).as_posix()
+    return (Path(_THUMB_SUBDIR) / str(share_id) / str(doc_id) / name).as_posix()
 
 
 # ── Translate-job writes ─────────────────────────────────────────
@@ -157,7 +155,8 @@ async def set_translation(
 ) -> None:
     await db.execute(
         """UPDATE region_translations
-              SET translated_text = ?, llm_model = ?, target_language = ?
+              SET translated_text = ?, llm_model = ?, target_language = ?,
+                  finished_at = CURRENT_TIMESTAMP
             WHERE id = ?""",
         (translated_text, llm_model, target_language, region_id),
     )
@@ -166,12 +165,13 @@ async def set_translation(
 
 async def mark_region_failed(db: aiosqlite.Connection, region_id: int, reason: str) -> None:
     """Store ``[failed: <reason>]`` as the translation unless one is already
-    set. Best effort: never raises."""
+    set, and mark the row finished. Best effort: never raises."""
     try:
         await db.execute(
             """UPDATE region_translations
-                  SET translated_text = COALESCE(translated_text, ?)
-                WHERE id = ? AND translated_text IS NULL""",
+                  SET translated_text = COALESCE(translated_text, ?),
+                      finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP)
+                WHERE id = ?""",
             (f"[failed: {reason}]", region_id),
         )
         await db.commit()

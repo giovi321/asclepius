@@ -111,8 +111,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state store (`share-state/`), refreshed every 5 seconds. By default both
   sit next to the directory holding the database (`/data/share-export`,
   `/data/share-state` in the container); `ASCLEPIUS_SHARE_EXPORT_DIR` and
-  `ASCLEPIUS_SHARE_STATE_DIR` override them. Nothing reads them yet; the
-  share container switches to them in a later release.
+  `ASCLEPIUS_SHARE_STATE_DIR` override them.
+- The doctor-share routes (`/api/share/...`) and share translate jobs read
+  shared content only from the export and keep their live state (OTPs,
+  sessions, queue, failure counters, audit rows, region translations and
+  thumbnails) in the state store, in both run modes. The admin share views
+  read and write that state store directly. Creating, extending, revoking
+  or purging a share, and deleting or moving a shared document, rebuild the
+  export before the request returns; if the rebuild after a revoke fails,
+  the export is removed so every share link fails closed. Core copies audit
+  rows, finished region translations and failure-ceiling revocations from
+  the state store into its own database every 5 seconds, validating each
+  row. Existing pending OTPs, sessions, queue entries and counters of
+  active shares are copied once at the first start. The container that
+  serves `/api/share` needs the export directory readable and the state
+  directory writable.
 
 - Deleting a patient no longer fails with a 500 when extracted records
   exist: their lab results, encounters, medications, vaccinations, imaging

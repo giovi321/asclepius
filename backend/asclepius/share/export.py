@@ -44,8 +44,12 @@ import aiosqlite
 
 from asclepius.config import get_config
 from asclepius.db.connection import get_db_path, open_db
-from asclepius.share import read_store
-from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS
+from asclepius.documents.service import (
+    get_document_links,
+    get_document_sections,
+    get_related_records,
+)
+from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS, DOCTOR_DOC_FIELDS, project
 from asclepius.share.paths import export_db_path, export_dir
 from asclepius.share.shares import share_documents
 from asclepius.share.tokens import utcnow_iso
@@ -171,13 +175,16 @@ def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _export_ddl() -> str:
+def _export_ddl(schema: str = "") -> str:
+    """DDL of export.sqlite. With ``schema`` (e.g. ``"ex"``) every table and
+    index is created in that attached schema instead of ``main``."""
+    p = f"{schema}." if schema else ""
     doc_cols = ",\n  ".join(
         f"{_q(c)} {_DOC_TYPES.get(c, _DOC_DEFAULT_TYPE)}" for c in document_columns()
     )
     parts = [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);",
-        """CREATE TABLE shares (
+        f"CREATE TABLE {p}meta (key TEXT PRIMARY KEY, value TEXT);",
+        f"""CREATE TABLE {p}shares (
   id INTEGER PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
   patient_display_name TEXT,
@@ -188,34 +195,41 @@ def _export_ddl() -> str:
   default_ocr_provider_id TEXT,
   default_llm_provider_id TEXT
 );""",
-        """CREATE TABLE share_documents (
+        f"""CREATE TABLE {p}share_documents (
   share_id INTEGER NOT NULL,
   document_id INTEGER NOT NULL,
   PRIMARY KEY (share_id, document_id)
 );
-CREATE INDEX idx_share_documents_doc ON share_documents(document_id);""",
-        f"CREATE TABLE documents (\n  {doc_cols}\n);",
+CREATE INDEX {p}idx_share_documents_doc ON share_documents(document_id);""",
+        f"CREATE TABLE {p}documents (\n  {doc_cols}\n);",
     ]
     for table in CHILD_TABLES:
         cols = ",\n  ".join(
             "document_id INTEGER NOT NULL" if c == "document_id" else _q(c)
             for c in child_columns(table)
         )
-        parts.append(f"CREATE TABLE {table} (\n  {cols}\n);")
-        parts.append(f"CREATE INDEX idx_{table}_doc ON {table}(document_id);")
+        parts.append(f"CREATE TABLE {p}{table} (\n  {cols}\n);")
+        parts.append(f"CREATE INDEX {p}idx_{table}_doc ON {table}(document_id);")
     parts.append(
-        """CREATE TABLE document_sections (
+        f"""CREATE TABLE {p}document_sections (
   id INTEGER, document_id INTEGER NOT NULL, section_index INTEGER,
   page_start INTEGER, page_end INTEGER, section_type TEXT, summary_en TEXT
 );
-CREATE INDEX idx_document_sections_doc ON document_sections(document_id, section_index);"""
+CREATE INDEX {p}idx_document_sections_doc ON document_sections(document_id, section_index);"""
     )
     link_cols = ",\n  ".join(
         "document_id INTEGER NOT NULL" if c == "document_id" else _q(c) for c in LINK_COLUMNS
     )
-    parts.append(f"CREATE TABLE document_links (\n  {link_cols}\n);")
-    parts.append("CREATE INDEX idx_document_links_doc ON document_links(document_id);")
+    parts.append(f"CREATE TABLE {p}document_links (\n  {link_cols}\n);")
+    parts.append(f"CREATE INDEX {p}idx_document_links_doc ON document_links(document_id);")
     return "\n".join(parts)
+
+
+def empty_export_ddl(schema: str) -> str:
+    """DDL for an empty export in an attached schema. The share connection
+    attaches one when no export is published, so every share reads as
+    unknown (fail closed) without a special case in the routes."""
+    return _export_ddl(schema)
 
 
 # ── Content collection (core DB, async) ──────────────────────────────
@@ -264,8 +278,7 @@ async def _collect(db: aiosqlite.Connection, now: str) -> _Content:
                 share["default_llm_provider_id"],
             )
         )
-        # Not read_store.share_documents: that is the /me list projection,
-        # and the export needs the full allowlist plus patient_id,
+        # Not the /me list projection: the export needs the full allowlist plus patient_id,
         # file_path and created_at.
         for doc in await share_documents(db, share["id"]):
             # Decision 5: a document moved to another patient after it
@@ -289,16 +302,17 @@ async def _collect(db: aiosqlite.Connection, now: str) -> _Content:
         cols = child_columns(table)
         rows: list[tuple] = []
         for doc_id in doc_ids:
-            for rec in await read_store.get_child_rows(db, table, doc_id):
+            fields = DOCTOR_CHILD_FIELDS[table]
+            for rec in project(await get_related_records(db, table, doc_id), fields):
                 rows.append(tuple(doc_id if c == "document_id" else rec.get(c) for c in cols))
         content.children[table] = rows
 
     for doc_id in doc_ids:
-        for sec in await read_store.get_sections(db, doc_id):
+        for sec in await get_document_sections(db, doc_id):
             content.sections.append(
                 tuple(doc_id if c == "document_id" else sec.get(c) for c in SECTION_COLUMNS)
             )
-        for link in await read_store.get_links(db, doc_id):
+        for link in await get_document_links(db, doc_id):
             # Both ends must be exported; the per-share filter stays at
             # read time on the share side.
             if (
@@ -642,12 +656,23 @@ def _describe(exc: BaseException) -> str:
 
 
 async def run_reconcile_loop() -> None:
-    """Rebuild the export every :data:`RECONCILE_INTERVAL_SECONDS`.
+    """Every :data:`RECONCILE_INTERVAL_SECONDS`: ingest the share state
+    store into core, then rebuild the export.
 
-    The digest compare makes an unchanged tick a no-op. Every exception is
-    caught and logged so the loop never dies; only cancellation stops it.
+    Ingestion runs first so a share that revoked itself is left out of the
+    build in the same tick. The digest compare makes an unchanged build a
+    no-op. Every exception is caught and logged so the loop never dies;
+    only cancellation stops it.
     """
+    from asclepius.share.ingest import run_ingestion
+
     while True:
+        try:
+            await run_ingestion()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # the loop must survive anything
+            logger.error("Share state ingestion failed: %s", _describe(exc))
         try:
             await build_export()
         except asyncio.CancelledError:

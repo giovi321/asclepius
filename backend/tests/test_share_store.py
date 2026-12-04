@@ -31,8 +31,8 @@ def test_route_modules_hold_no_sql_and_no_document_service():
 
 
 def test_shared_document_keys_within_allowlist(share_app):
-    from asclepius.db.connection import open_db
     from asclepius.share import read_store
+    from asclepius.share.state import open_share_db
 
     app, vault, db_path = share_app
     with TestClient(app) as client:
@@ -40,7 +40,7 @@ def test_shared_document_keys_within_allowlist(share_app):
         login = _login_doctor(client, seed)
 
         async def _read():
-            async with open_db(str(db_path)) as db:
+            async with open_share_db() as db:
                 shared = await read_store.get_shared_document(db, login["share_id"], seed["doc_id"])
                 missing = await read_store.get_shared_document(
                     db, login["share_id"], seed["doc_id"] + 999
@@ -51,9 +51,11 @@ def test_shared_document_keys_within_allowlist(share_app):
 
     assert missing is None
     assert doc is not None
-    assert set(doc) <= DOCTOR_DOC_FIELDS | {"has_file", "file_path", "file_ext"}
+    assert set(doc) <= DOCTOR_DOC_FIELDS | {"has_file", "file_ref", "file_ext"}
     assert doc["has_file"] is True
-    assert doc["file_path"] == "patients/p/a.pdf"
+    # The export's copy, never the vault path.
+    assert doc["file_ref"].startswith(f"files/{seed['doc_id']}-")
+    assert doc["file_ref"].endswith(".pdf")
     assert doc["file_ext"] == ".pdf"
 
 
@@ -67,6 +69,7 @@ def test_detail_never_returns_internal_file_keys(share_app):
         body = res.json()
 
     assert "file_path" not in body
+    assert "file_ref" not in body
     assert "file_ext" not in body
     assert body["has_file"] is True
     nested = {

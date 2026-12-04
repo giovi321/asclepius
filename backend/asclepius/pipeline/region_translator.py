@@ -36,6 +36,7 @@ from asclepius.pipeline.state import PIPELINE_STATE
 from asclepius.pipeline.text_utils import strip_chandra_markup
 from asclepius.share import read_store as share_read_store
 from asclepius.share import regions as share_regions
+from asclepius.share.state import open_share_db
 from asclepius.util.paths import safe_vault_join
 
 # Below this OCR-input length we use the floor instead of the actual
@@ -109,11 +110,15 @@ async def translate_region(
     worker fills in ocr_text, translated_text, and thumbnail_path on
     success, or surfaces the failure through stage events.
 
-    With ``share_id`` set (a doctor's request through a share) every read
-    of the document, its file and the prompt goes through
-    :mod:`asclepius.share.read_store`, and every row and thumbnail write
-    through :mod:`asclepius.share.regions`. Admin-originated jobs read and
-    write the core DB and the vault directly.
+    With ``share_id`` set (a doctor's request through a share) the job runs
+    on the share connection: the document, its file (the export's copy)
+    and the prompt come from the export through
+    :mod:`asclepius.share.read_store`, and the row, thumbnail and audit
+    writes go to the share state store through
+    :mod:`asclepius.share.regions`. No stage events are written for share
+    jobs; the ``translate_region_done`` audit row records each run.
+    Admin-originated jobs read and write the core DB and the vault
+    directly.
     """
     from asclepius.pipeline.processor import (
         register_running_task,
@@ -136,7 +141,11 @@ async def translate_region(
         else:
             await _mark_region_failed(db, region_row_id, reason)
 
-    async with open_db() as db:
+    opener = open_share_db() if is_share_job else open_db()
+    async with opener as db:
+        # Stage events go to the core DB's document timeline; the share
+        # connection has no such table.
+        stage_db = None if is_share_job else db
         if is_share_job:
             doc = await share_read_store.get_document_for_translate(db, doc_id)
         else:
@@ -148,20 +157,20 @@ async def translate_region(
         if not doc:
             unregister_running_task(doc_id, _current_task)
             return {"error": "Document not found"}
-        if not doc["file_path"]:
+        if not doc["file_ref" if is_share_job else "file_path"]:
             unregister_running_task(doc_id, _current_task)
             return {"error": "Document has no file on disk"}
 
         vault_root = Path(config.vault.root_path)
         try:
             if is_share_job:
-                pdf_path = share_read_store.resolve_shared_file(dict(doc), config)
+                pdf_path = share_read_store.resolve_shared_file(dict(doc))
             else:
                 pdf_path = safe_vault_join(vault_root, doc["file_path"])
         except Exception as exc:
             unregister_running_task(doc_id, _current_task)
             return {"error": f"Invalid file path: {exc}"}
-        if not pdf_path.is_file():
+        if pdf_path is None or not pdf_path.is_file():
             unregister_running_task(doc_id, _current_task)
             return {"error": "File missing on disk"}
 
@@ -219,10 +228,10 @@ async def translate_region(
             pdf.close()
 
         # Persist the thumbnail: under the vault root for admin jobs, in
-        # the share thumbnail directory for share jobs.
+        # the state store's thumbnail directory for share jobs.
         thumb_name = f"{uuid.uuid4().hex}.png"
         if is_share_job:
-            thumb_dir = share_regions.thumbnail_dir(share_id, doc_id, config)
+            thumb_dir = share_regions.thumbnail_dir(share_id, doc_id)
             thumb_relpath = share_regions.thumbnail_relpath(share_id, doc_id, thumb_name)
         else:
             thumb_dir = vault_root / "region_translations" / str(doc_id)
@@ -241,7 +250,7 @@ async def translate_region(
 
         try:
             # ─── OCR ───────────────────────────────────────────
-            async with stage(db, doc_id, STAGE_REGION_OCR, job_kind="translate_region"):
+            async with stage(stage_db, doc_id, STAGE_REGION_OCR, job_kind="translate_region"):
                 if _is_cancelled(doc_id):
                     raise asyncio.CancelledError()
                 ocr_text, _ = await _ocr_pil_image(img, config, ocr_provider)
@@ -267,7 +276,9 @@ async def translate_region(
                 return {"error": "No text detected in selected region"}
 
             # ─── Translate ─────────────────────────────────────
-            async with stage(db, doc_id, STAGE_REGION_TRANSLATION, job_kind="translate_region"):
+            async with stage(
+                stage_db, doc_id, STAGE_REGION_TRANSLATION, job_kind="translate_region"
+            ):
                 if _is_cancelled(doc_id):
                     raise asyncio.CancelledError()
                 if llm_provider_id:
@@ -280,7 +291,7 @@ async def translate_region(
                     llm = get_llm_provider(config)
 
                 if is_share_job:
-                    prompt_template = await share_read_store.get_translation_prompt(db, config)
+                    prompt_template = await share_read_store.get_translation_prompt(db)
                 else:
                     prompt_template = await get_prompt(config.database.path, "translation")
                 user_message = prompt_template.format(

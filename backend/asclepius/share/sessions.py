@@ -2,6 +2,13 @@
 
 Session TTL and the idle-timeout semantics are part of the trust
 boundary and are moved here verbatim.
+
+Sessions live in the share state store (``sessions``). The doctor-side
+helpers take the share connection (state plus the export attached as
+``ex``); the admin-side listing and termination only need the state
+store. A session whose share is missing from the export, revoked by core
+(``core_revocations``) or self-revoked by the share (``share_state``) is
+dead.
 """
 
 from __future__ import annotations
@@ -11,6 +18,22 @@ from datetime import datetime, timedelta
 import aiosqlite
 
 from asclepius.share.tokens import generate_session_id, hash_token, in_minutes, utcnow_iso
+
+# ``share_revoked_at`` reported for a session whose share is no longer in
+# the export. Any non-empty value makes :func:`session_active` false.
+SHARE_GONE = "1970-01-01T00:00:00"
+
+# Share columns joined onto session and queue rows: the export's share
+# row plus the two revocation channels from the state store.
+SHARE_JOIN = """
+  LEFT JOIN ex.shares sh ON sh.id = {alias}.share_id
+  LEFT JOIN core_revocations cr ON cr.share_id = {alias}.share_id
+  LEFT JOIN share_state ss ON ss.share_id = {alias}.share_id"""
+
+SHARE_JOIN_COLUMNS = f"""sh.recipient_label, sh.patient_display_name,
+       sh.expires_at AS share_expires_at,
+       CASE WHEN sh.id IS NULL THEN '{SHARE_GONE}'
+            ELSE COALESCE(cr.revoked_at, ss.self_revoked_at) END AS share_revoked_at"""
 
 # ── Sessions ─────────────────────────────────────────────────────
 
@@ -36,7 +59,7 @@ async def create_session(
     raw = generate_session_id()
     expires_at = in_minutes(ttl_minutes)
     await db.execute(
-        """INSERT INTO document_share_sessions
+        """INSERT INTO sessions
               (id, share_id, expires_at, client_ip, user_agent)
            VALUES (?, ?, ?, ?, ?)""",
         (session_row_id(raw), share_id, expires_at, client_ip, (user_agent or "")[:500] or None),
@@ -54,10 +77,8 @@ async def get_session(db: aiosqlite.Connection, cookie_value: str) -> dict | Non
     """Look up a session by the raw cookie value. The returned ``id`` is
     the row id (hashed), which is what every other helper takes."""
     cursor = await db.execute(
-        """SELECT s.*, sh.patient_id, sh.recipient_label, sh.expires_at AS share_expires_at,
-                  sh.revoked_at AS share_revoked_at
-             FROM document_share_sessions s
-             JOIN document_shares sh ON sh.id = s.share_id
+        f"""SELECT s.*, {SHARE_JOIN_COLUMNS}
+             FROM sessions s{SHARE_JOIN.format(alias="s")}
             WHERE s.id = ?""",
         (session_row_id(cookie_value),),
     )
@@ -73,7 +94,7 @@ async def touch_session(db: aiosqlite.Connection, session_id: str) -> None:
     on the session PK and writes a single column.
     """
     await db.execute(
-        """UPDATE document_share_sessions
+        """UPDATE sessions
               SET last_seen_at = CURRENT_TIMESTAMP
             WHERE id = ?""",
         (session_id,),
@@ -83,7 +104,7 @@ async def touch_session(db: aiosqlite.Connection, session_id: str) -> None:
 
 async def revoke_session(db: aiosqlite.Connection, session_id: str) -> None:
     await db.execute(
-        """UPDATE document_share_sessions
+        """UPDATE sessions
               SET revoked_at = CURRENT_TIMESTAMP
             WHERE id = ? AND revoked_at IS NULL""",
         (session_id,),
@@ -137,10 +158,8 @@ async def get_active_session_for_share(
     session, and ``/claim`` waits for it to return None.
     """
     cursor = await db.execute(
-        """SELECT s.*, sh.expires_at AS share_expires_at,
-                  sh.revoked_at AS share_revoked_at
-             FROM document_share_sessions s
-             JOIN document_shares sh ON sh.id = s.share_id
+        f"""SELECT s.*, {SHARE_JOIN_COLUMNS}
+             FROM sessions s{SHARE_JOIN.format(alias="s")}
             WHERE s.share_id = ?
               AND s.revoked_at IS NULL
             ORDER BY s.created_at DESC""",
@@ -176,7 +195,7 @@ async def list_active_sessions_for_share(
     cursor = await db.execute(
         """SELECT s.rowid AS rowid, s.share_id, s.expires_at, s.last_seen_at,
                   s.client_ip, s.user_agent, s.created_at
-             FROM document_share_sessions s
+             FROM sessions s
             WHERE s.share_id = ?
               AND s.revoked_at IS NULL
               AND s.expires_at > ?
@@ -203,10 +222,21 @@ async def revoke_session_by_rowid(db: aiosqlite.Connection, share_id: int, rowid
     Returns True iff a row was actually updated (idempotent on retries).
     """
     cursor = await db.execute(
-        """UPDATE document_share_sessions
+        """UPDATE sessions
               SET revoked_at = CURRENT_TIMESTAMP
             WHERE rowid = ? AND share_id = ? AND revoked_at IS NULL""",
         (rowid, share_id),
     )
     await db.commit()
     return cursor.rowcount > 0
+
+
+async def revoke_sessions_for_share(db: aiosqlite.Connection, share_id: int) -> None:
+    """Revoke every live session of a share in the state store. Commits."""
+    await db.execute(
+        """UPDATE sessions
+              SET revoked_at = CURRENT_TIMESTAMP
+            WHERE share_id = ? AND revoked_at IS NULL""",
+        (share_id,),
+    )
+    await db.commit()

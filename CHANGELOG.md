@@ -106,6 +106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Core now writes a share export (`share-export/`, active shares only,
+  allowlisted fields and copies of the shared files) and creates a share
+  state store (`share-state/`), refreshed every 5 seconds. By default both
+  sit next to the directory holding the database (`/data/share-export`,
+  `/data/share-state` in the container); `ASCLEPIUS_SHARE_EXPORT_DIR` and
+  `ASCLEPIUS_SHARE_STATE_DIR` override them. Nothing reads them yet; the
+  share container switches to them in a later release.
+
 - Deleting a patient no longer fails with a 500 when extracted records
   exist: their lab results, encounters, medications, vaccinations, imaging
   studies and chat history are deleted, documents and invoice items are

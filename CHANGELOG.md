@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The public share container no longer holds core's data or secrets. It
+  mounts only the share export (read-only: active shares, allowlisted
+  fields, copies of shared files, `share-settings.yaml`) and its own state
+  directory, runs on a separate Docker network with no route to core, and
+  gets a new, independent `SHARE_SECRET_KEY` instead of `SECRET_KEY`.
+  `share-settings.yaml` carries only the share, SMTP and translation
+  settings and the providers a doctor's translate request can resolve to;
+  no OIDC, backup or core key. Core refuses to start in production without
+  `SHARE_SECRET_KEY` (or with one equal to `SECRET_KEY`); the share
+  container refuses to start if it is handed `SECRET_KEY`, and has no core
+  database at all. Its HTTP errors reach the admin audit log as
+  `http.error` with resource type `share-http`, share tokens redacted; the
+  ingestion cursors live in the core database. Upgrade: snapshot
+  the DB, set `SHARE_SECRET_KEY`, create and `chown 1000:1000`
+  `./share-export` and `./share-state`, take the new compose file. Pending
+  manual share codes are burned and must be requested again. See
+  "Upgrading to the isolated share container" in the doctor shares guide.
 - The share container's translate worker no longer runs the idle inbox
   sweep. Before, it walked the inbox every ~30 s, queried the database for
   DICOM duplicates and tried to delete files (which the read-only vault
@@ -105,6 +122,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     dirs and `mkdir -p <vault>/region_translations`.
 
 ### Changed
+
+- Core now writes a share export (`share-export/`, active shares only,
+  allowlisted fields and copies of the shared files) and creates a share
+  state store (`share-state/`), refreshed every 5 seconds. By default both
+  sit next to the directory holding the database (`/data/share-export`,
+  `/data/share-state` in the container); `ASCLEPIUS_SHARE_EXPORT_DIR` and
+  `ASCLEPIUS_SHARE_STATE_DIR` override them.
+- The doctor-share routes (`/api/share/...`) and share translate jobs read
+  shared content only from the export and keep their live state (OTPs,
+  sessions, queue, failure counters, audit rows, region translations and
+  thumbnails) in the state store, in both run modes. The admin share views
+  read and write that state store directly. Creating, extending, revoking
+  or purging a share, and deleting or moving a shared document, rebuild the
+  export before the request returns; if the rebuild after a revoke fails,
+  the export is removed so every share link fails closed. Core copies audit
+  rows, finished region translations and failure-ceiling revocations from
+  the state store into its own database every 5 seconds, validating each
+  row. Existing pending OTPs, sessions, queue entries and counters of
+  active shares are copied once at the first start. The container that
+  serves `/api/share` needs the export directory readable and the state
+  directory writable.
 
 - Deleting a patient no longer fails with a 500 when extracted records
   exist: their lab results, encounters, medications, vaccinations, imaging

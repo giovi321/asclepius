@@ -131,6 +131,31 @@ class CsrfMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+async def _record_share_http_error(request: Request, status: int) -> None:
+    """Share mode: record an API error in the share state store.
+
+    The share container has no core database. Core ingests these rows into
+    ``audit_log`` (``share/ingest.py``) and validates them there; the caps
+    here only keep the state store small. Long opaque path segments (share
+    tokens) are redacted before the row is written.
+    """
+    from asclepius.audit.service import get_client_ip
+    from asclepius.share.ingest import HTTP_ERROR_PATH_MAX, redact_path
+    from asclepius.share.state import open_state_db
+
+    async with open_state_db() as state:
+        await state.execute(
+            "INSERT INTO http_errors (method, path, status, client_ip) VALUES (?, ?, ?, ?)",
+            (
+                request.method[:16],
+                redact_path(request.url.path[:HTTP_ERROR_PATH_MAX]),
+                status,
+                (get_client_ip(request) or "")[:64] or None,
+            ),
+        )
+        await state.commit()
+
+
 class ErrorAuditMiddleware(BaseHTTPMiddleware):
     """Record 4xx/5xx API responses to the audit_log table.
 
@@ -148,6 +173,12 @@ class ErrorAuditMiddleware(BaseHTTPMiddleware):
         if status < 400 or not request.url.path.startswith("/api/"):
             return response
         try:
+            from asclepius.config import run_mode
+
+            if run_mode() == "share":
+                await _record_share_http_error(request, status)
+                return response
+
             from asclepius.audit.service import audit_log as _audit_log, get_client_ip
             from asclepius.db.connection import open_db
 

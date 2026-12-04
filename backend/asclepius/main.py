@@ -141,6 +141,56 @@ class HashedAssets(StaticFiles):
         return response
 
 
+async def _start_share_export():
+    """Core mode: create the share export and state directories, ensure
+    the state schema, copy the live state of existing shares into it once,
+    and start the reconcile loop (state ingestion plus export builds).
+
+    A failure here is logged and leaves core running without the loop:
+    nothing on the core side depends on the export.
+    """
+    import asyncio
+
+    from asclepius.share.export import _describe, run_reconcile_loop
+    from asclepius.share.paths import export_dir, state_dir
+    from asclepius.share.state import ensure_state_schema
+
+    log = logging.getLogger("asclepius")
+    try:
+        export_dir().mkdir(parents=True, exist_ok=True)
+        state_dir().mkdir(parents=True, exist_ok=True)
+        await ensure_state_schema()
+    except Exception as exc:
+        log.error("Share export disabled, cannot prepare its directories: %s", _describe(exc))
+        return None
+    try:
+        from asclepius.db.connection import open_db
+        from asclepius.db.init import _run_once
+        from asclepius.share.core_sync import LEGACY_STATE_COPY_KEY, copy_legacy_state
+
+        async with open_db(get_config().database.path) as db:
+            await _run_once(db, LEGACY_STATE_COPY_KEY, copy_legacy_state)
+    except Exception as exc:
+        # Retried at the next start: the marker is only written on success.
+        log.error("Copy of existing share state failed: %s", _describe(exc))
+    return asyncio.create_task(run_reconcile_loop())
+
+
+async def _prepare_share_state() -> None:
+    """Share mode: create the state store schema. A failure is logged and
+    the app still starts; the share connection retries the schema on every
+    request, and until the export exists every share reads as invalid."""
+    from asclepius.share.export import _describe
+    from asclepius.share.state import ensure_state_schema
+
+    try:
+        await ensure_state_schema()
+    except Exception as exc:
+        logging.getLogger("asclepius").error(
+            "Share state store not ready at start: %s", _describe(exc)
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan: startup and shutdown."""
@@ -148,17 +198,22 @@ async def lifespan(app: FastAPI):
     mode = _get_mode()
     logging.getLogger("asclepius").info("Starting Asclepius in %s mode", mode)
 
-    # Ensure vault directories exist
-    for dir_path in [
-        config.vault.root_path,
-        config.vault.inbox_path,
-        config.vault.patients_path,
-        config.vault.unclassified_path,
-    ]:
-        Path(dir_path).mkdir(parents=True, exist_ok=True)
+    if mode == "core":
+        # Ensure vault directories exist
+        for dir_path in [
+            config.vault.root_path,
+            config.vault.inbox_path,
+            config.vault.patients_path,
+            config.vault.unclassified_path,
+        ]:
+            Path(dir_path).mkdir(parents=True, exist_ok=True)
 
-    # Initialize database
-    await initialize_database(config.database.path)
+        # Initialize database
+        await initialize_database(config.database.path)
+    else:
+        # Share mode has no core database and no vault (read-only root,
+        # only the export and state mounts): create the state schema.
+        await _prepare_share_state()
 
     # Note: no default admin user is created — the setup wizard handles first-user creation
 
@@ -171,6 +226,7 @@ async def lifespan(app: FastAPI):
     app.state.pipeline_auto_stopped = False
     app.state.pipeline_auto_stop_reason = ""
     app.state.backup_task = None
+    app.state.share_export_task = None
 
     if mode == "core":
         from asclepius.db.connection import open_db
@@ -190,6 +246,8 @@ async def lifespan(app: FastAPI):
             from asclepius.backup.scheduler import start_backup_scheduler
 
             app.state.backup_task = asyncio.create_task(start_backup_scheduler(config, app.state))
+
+        app.state.share_export_task = await _start_share_export()
     elif mode == "share":
         import asyncio
         from asclepius.pipeline.watcher import start_translate_worker
@@ -203,6 +261,8 @@ async def lifespan(app: FastAPI):
         app.state.pipeline_task.cancel()
     if app.state.backup_task:
         app.state.backup_task.cancel()
+    if app.state.share_export_task:
+        app.state.share_export_task.cancel()
 
 
 def _api_docs_enabled(mode: str, environment: str) -> bool:

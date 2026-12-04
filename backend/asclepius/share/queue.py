@@ -3,12 +3,17 @@
 When a share already has a live session, a second doctor gets a queue
 token (hashed cookie) instead and waits for the slot to free. Moved here
 verbatim.
+
+Queue rows live in the share state store (``session_queue``); lookups
+join the export's share row and the revocation channels the same way
+:mod:`asclepius.share.sessions` does.
 """
 
 from __future__ import annotations
 
 import aiosqlite
 
+from asclepius.share.sessions import SHARE_JOIN, SHARE_JOIN_COLUMNS
 from asclepius.share.tokens import generate_queue_token, hash_token, in_minutes, utcnow_iso
 
 # ── Single-session queue ─────────────────────────────────────────
@@ -31,7 +36,7 @@ async def enqueue_for_share(
     raw = generate_queue_token()
     expires_at = in_minutes(ttl_minutes)
     await db.execute(
-        """INSERT INTO document_share_session_queue
+        """INSERT INTO session_queue
               (id, share_id, expires_at, client_ip, user_agent)
            VALUES (?, ?, ?, ?, ?)""",
         (
@@ -51,10 +56,8 @@ async def get_queue_entry(db: aiosqlite.Connection, raw_token: str) -> dict | No
     if not raw_token:
         return None
     cursor = await db.execute(
-        """SELECT q.*, sh.recipient_label, sh.revoked_at AS share_revoked_at,
-                  sh.expires_at AS share_expires_at
-             FROM document_share_session_queue q
-             JOIN document_shares sh ON sh.id = q.share_id
+        f"""SELECT q.*, {SHARE_JOIN_COLUMNS}
+             FROM session_queue q{SHARE_JOIN.format(alias="q")}
             WHERE q.id = ?""",
         (hash_token(raw_token),),
     )
@@ -80,7 +83,7 @@ async def delete_queue_entry(db: aiosqlite.Connection, raw_token: str) -> None:
     if not raw_token:
         return
     await db.execute(
-        "DELETE FROM document_share_session_queue WHERE id = ?",
+        "DELETE FROM session_queue WHERE id = ?",
         (hash_token(raw_token),),
     )
     await db.commit()
@@ -90,7 +93,7 @@ async def purge_expired_queue(db: aiosqlite.Connection) -> None:
     """Drop queue rows past their TTL. Cheap inline GC so the table does
     not grow unboundedly; called from /claim and verify-otp."""
     await db.execute(
-        "DELETE FROM document_share_session_queue WHERE expires_at < ?",
+        "DELETE FROM session_queue WHERE expires_at < ?",
         (utcnow_iso(),),
     )
     await db.commit()
@@ -105,7 +108,7 @@ async def list_queued_for_share(db: aiosqlite.Connection, share_id: int) -> list
     cursor = await db.execute(
         """SELECT q.rowid AS rowid, q.share_id, q.expires_at, q.client_ip,
                   q.user_agent, q.created_at
-             FROM document_share_session_queue q
+             FROM session_queue q
             WHERE q.share_id = ?
               AND q.expires_at > ?
             ORDER BY q.created_at ASC""",
@@ -119,7 +122,7 @@ async def delete_queue_entry_by_rowid(db: aiosqlite.Connection, share_id: int, r
     iff a row was actually deleted.
     """
     cursor = await db.execute(
-        """DELETE FROM document_share_session_queue
+        """DELETE FROM session_queue
             WHERE rowid = ? AND share_id = ?""",
         (rowid, share_id),
     )

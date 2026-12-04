@@ -12,7 +12,7 @@ Asclepius stores every login as a row in the `sessions` table. The cookie delive
 | --- | --- |
 | **User** | The account that owns the session |
 | **Client** | Browser + OS parsed from the `User-Agent` header (hover for the full UA string) |
-| **IP** | Remote address recorded at login, respects `X-Forwarded-For` when behind a reverse proxy |
+| **IP** | Client address recorded at login: the `X-Forwarded-For` entry `ASCLEPIUS_TRUSTED_PROXY_COUNT` hops from the right (default 1), or the TCP peer when the count is 0 |
 | **Last active** | The most recent time a request was authenticated by this session (throttled to one update per minute) |
 | **Created** | When the user logged in |
 | **Expires** | When the signed cookie stops being accepted, set from `auth.session_ttl_hours` |
@@ -32,8 +32,9 @@ Click **Revoke** on any active row. The server marks the row `revoked_at = now`;
 
 - A user lost a device that still has a valid cookie
 - A suspicious IP or User-Agent appears for a privileged account
-- A password change, consider revoking all other sessions for that user so the old cookie stops working
 - Before retiring an account
+
+Changing a user's password or role from **Settings → Users** already revokes all of that user's sessions (keeping your own current session when you edit yourself), so no manual step is needed there.
 
 ## How it works under the hood
 

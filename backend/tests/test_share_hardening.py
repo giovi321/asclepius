@@ -12,6 +12,9 @@ Each test pins one property of the internet-facing share surface:
   return the raw OCR text, and are size-capped.
 - Share secrets at rest: the URL token and manual OTP are encrypted, the
   OTP hash is keyed, and session cookies are stored hashed.
+
+The share surface keeps its OTPs, sessions and region rows in the share
+state store (``state.sqlite``), so those tests read and seed that file.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.test_share_e2e import _create_share, _seed_minimal
+from tests.test_share_e2e import _create_share, _seed_minimal, _state_db
 
 CSRF = {"X-Requested-With": "XMLHttpRequest"}
 
@@ -73,6 +76,9 @@ def test_api_docs_exposure(share_app, monkeypatch, mode, env, served):
     monkeypatch.setenv("ASCLEPIUS_ENV", env)
     # Production refuses to start without secure cookies.
     monkeypatch.setenv("ASCLEPIUS_COOKIE_SECURE", "1" if env == "production" else "0")
+    if mode == "share":
+        # Share mode refuses to start in production with the core key.
+        monkeypatch.delenv("ASCLEPIUS_SECRET_KEY", raising=False)
     get_config.cache_clear()
     assert get_config().server.environment == env
     client = TestClient(create_app())
@@ -107,7 +113,7 @@ def test_legacy_share_translate_endpoint_removed(share_app):
 
 
 def test_child_rows_are_allowlisted(share_app):
-    from asclepius.share.doctor_routes import _DOCTOR_CHILD_FIELDS
+    from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS
 
     app, vault, db_path = share_app
     with TestClient(app) as client:
@@ -142,7 +148,7 @@ def test_child_rows_are_allowlisted(share_app):
         for table in ("lab_results", "medications", "vaccinations"):
             assert len(body[table]) == 1, table
             row = body[table][0]
-            assert set(row) <= _DOCTOR_CHILD_FIELDS[table], (table, set(row))
+            assert set(row) <= DOCTOR_CHILD_FIELDS[table], (table, set(row))
             assert "patient_id" not in row
             assert "document_id" not in row
         assert body["lab_results"][0]["test_name_original"] == "Hb"
@@ -161,23 +167,48 @@ def test_region_rows_scoped_to_share_without_ocr_text(share_app):
         a = _login_doctor(client, seed, label="phone-a")
         b = _login_doctor(TestClient(app), seed, label="phone-b")
 
-        thumb = vault / "region_translations" / str(seed["doc_id"]) / "t.png"
-        thumb.parent.mkdir(parents=True)
-        thumb.write_bytes(b"\x89PNG\r\n\x1a\n")
-        rel = thumb.relative_to(vault).as_posix()
+        from asclepius.share.paths import state_dir
 
-        conn = _db(db_path)
+        # Share rows and their thumbnails live in the state store; the
+        # admin-made row lives in core (with a vault thumbnail).
         ids = {}
+        state = _state_db()
         try:
-            for key, share_id in (("a", a["share_id"]), ("b", b["share_id"]), ("admin", None)):
-                cur = conn.execute(
+            for key, share_id in (("a", a["share_id"]), ("b", b["share_id"])):
+                thumb = state_dir() / "thumbnails" / str(share_id) / str(seed["doc_id"]) / "t.png"
+                thumb.parent.mkdir(parents=True)
+                thumb.write_bytes(b"\x89PNG\r\n\x1a\n")
+                cur = state.execute(
                     """INSERT INTO region_translations
                           (document_id, share_id, page, bbox_x, bbox_y, bbox_w, bbox_h,
                            ocr_text, translated_text, thumbnail_path)
                        VALUES (?, ?, 1, 0, 0, 0.2, 0.2, ?, ?, ?)""",
-                    (seed["doc_id"], share_id, f"OCR-{key}", f"TR-{key}", rel),
+                    (
+                        seed["doc_id"],
+                        share_id,
+                        f"OCR-{key}",
+                        f"TR-{key}",
+                        thumb.relative_to(state_dir()).as_posix(),
+                    ),
                 )
                 ids[key] = cur.lastrowid
+            state.commit()
+        finally:
+            state.close()
+
+        admin_thumb = vault / "region_translations" / str(seed["doc_id"]) / "t.png"
+        admin_thumb.parent.mkdir(parents=True)
+        admin_thumb.write_bytes(b"\x89PNG\r\n\x1a\n")
+        conn = _db(db_path)
+        try:
+            cur = conn.execute(
+                """INSERT INTO region_translations
+                      (document_id, share_id, page, bbox_x, bbox_y, bbox_w, bbox_h,
+                       ocr_text, translated_text, thumbnail_path)
+                   VALUES (?, NULL, 1, 0, 0, 0.2, 0.2, 'OCR-admin', 'TR-admin', ?)""",
+                (seed["doc_id"], admin_thumb.relative_to(vault).as_posix()),
+            )
+            ids["admin"] = cur.lastrowid
             conn.commit()
         finally:
             conn.close()
@@ -194,7 +225,11 @@ def test_region_rows_scoped_to_share_without_ocr_text(share_app):
         base = f"/api/share/documents/{seed['doc_id']}/region-translations"
         assert client.get(f"{base}/{ids['a']}/thumbnail").status_code == 200
         assert client.get(f"{base}/{ids['b']}/thumbnail").status_code == 410
-        assert client.get(f"{base}/{ids['admin']}/thumbnail").status_code == 410
+        # Admin-made rows live only in core, which the share side never
+        # reads: their text is absent above, and region ids it does not
+        # hold answer 410.
+        assert "TR-admin" not in res.text
+        assert client.get(f"{base}/{ids['b'] + 100}/thumbnail").status_code == 410
 
 
 @pytest.mark.parametrize(
@@ -245,7 +280,7 @@ def test_region_rows_record_share_id(share_app, monkeypatch):
         )
         assert res.status_code == 200, res.text
         region_id = res.json()["region_id"]
-        conn = _db(db_path)
+        conn = _state_db()
         try:
             row = conn.execute(
                 "SELECT share_id FROM region_translations WHERE id = ?", (region_id,)
@@ -277,13 +312,16 @@ def test_share_secrets_not_stored_in_clear(share_app):
             share = conn.execute(
                 "SELECT token_clear FROM document_shares WHERE id = ?", (share_id,)
             ).fetchone()
-            otp = conn.execute(
-                "SELECT otp_hash, otp_clear FROM document_share_otps"
-                " WHERE share_id = ? AND consumed_at IS NULL",
+        finally:
+            conn.close()
+        state = _state_db()
+        try:
+            otp = state.execute(
+                "SELECT otp_hash, otp_clear FROM otps WHERE share_id = ? AND consumed_at IS NULL",
                 (share_id,),
             ).fetchone()
         finally:
-            conn.close()
+            state.close()
         assert share["token_clear"].startswith("enc:v1:")
         assert token not in share["token_clear"]
         assert otp["otp_clear"].startswith("enc:v1:")
@@ -301,16 +339,14 @@ def test_share_secrets_not_stored_in_clear(share_app):
         res = client.post(f"/api/share/{token}/verify-otp", json={"code": code}, headers=CSRF)
         assert res.status_code == 200, res.text
         cookie = res.cookies["asclepius_share"]
-        conn = _db(db_path)
+        state = _state_db()
         try:
             ids = [
                 r["id"]
-                for r in conn.execute(
-                    "SELECT id FROM document_share_sessions WHERE share_id = ?", (share_id,)
-                )
+                for r in state.execute("SELECT id FROM sessions WHERE share_id = ?", (share_id,))
             ]
         finally:
-            conn.close()
+            state.close()
         assert ids == [hashlib.sha256(cookie.encode()).hexdigest()]
         assert client.get("/api/share/me", headers=CSRF).status_code == 200
         assert client.post("/api/share/heartbeat", headers=CSRF).json()["active"] is True

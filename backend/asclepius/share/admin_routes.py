@@ -5,6 +5,13 @@ user with admin role on the system OR owner role on the relevant patient.
 The admin sees the raw share token exactly once (in the create response)
 and the live OTP code through the audit endpoint — both flow back through
 this router and never reach the doctor's surface.
+
+Share rows, membership and the audit trail live in the core DB. The live
+state of the share surface (OTPs, doctor sessions, the queue, audit rows
+not ingested yet) lives in the share state store, which these routes read
+and write directly so the admin never waits for ingestion. Every change
+the doctor must see at once (create, add documents, revoke, purge)
+rebuilds the share export inside the request.
 """
 
 from __future__ import annotations
@@ -23,8 +30,10 @@ from asclepius.auth.session import get_current_user
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
 from asclepius.patients.service import check_patient_access
+from asclepius.share import core_sync
 from asclepius.share import service as share_service
 from asclepius.share.atrest import decrypt_secret
+from asclepius.share.state import open_state_db
 
 # Same shape as the regex in asclepius.email.sender — duplicated here to
 # avoid the admin route pulling in the email package at import time.
@@ -194,6 +203,10 @@ async def create_share(
     # gate share creation on a config flag.
     _ = cfg
 
+    # Publish the new share now so the link works at once. A failure is
+    # logged; the reconcile loop retries within seconds.
+    await core_sync.rebuild_export()
+
     return ShareCreateResponse(
         share_id=share_id,
         share_url=_build_share_url(request, raw_token),
@@ -303,6 +316,8 @@ async def add_share_documents(
         },
         ip_address=get_client_ip(request),
     )
+    if result["added"]:
+        await core_sync.rebuild_export()
     return {"share_id": share_id, **result}
 
 
@@ -326,6 +341,17 @@ async def revoke_share(
         resource_id=share_id,
         ip_address=get_client_ip(request),
     )
+    # Two channels, both before the response: the state store's
+    # revocation row (sessions revoked with it), then an export without
+    # the share. If the rebuild fails the export is removed, every share
+    # request fails closed, and the admin sees the error.
+    await core_sync.record_core_revocation(share_id)
+    if not await core_sync.rebuild_export_or_fail_closed():
+        raise HTTPException(
+            status_code=500,
+            detail="Share revoked, but the share export could not be rebuilt. "
+            "All share links are offline until the next successful rebuild.",
+        )
     return {"ok": True}
 
 
@@ -362,6 +388,18 @@ async def purge_share(
         details={"patient_id": share["patient_id"]},
         ip_address=get_client_ip(request),
     )
+    # Same two channels as revoke, then every state row and thumbnail of
+    # the share goes (the revocation row last, once the export no longer
+    # holds the share or has been removed).
+    await core_sync.record_core_revocation(share_id)
+    rebuilt = await core_sync.rebuild_export_or_fail_closed()
+    await core_sync.purge_share_state(share_id)
+    if not rebuilt:
+        raise HTTPException(
+            status_code=500,
+            detail="Share deleted, but the share export could not be rebuilt. "
+            "All share links are offline until the next successful rebuild.",
+        )
     return {"deleted": True}
 
 
@@ -380,6 +418,20 @@ async def share_audit(
         raise HTTPException(status_code=404, detail="Share not found")
     await _require_admin_or_owner(db, current_user, share["patient_id"])
 
+    from asclepius.share.ingest import get_cursor
+
+    ingested_up_to = await get_cursor(db, "audit")
+    async with open_state_db() as state:
+        # Rows the share surface wrote that core has not ingested yet come
+        # first (newest), so the admin sees doctor actions at once.
+        pending = await share_service.list_pending_state_audit(state, share_id, ingested_up_to)
+        active_otp = (
+            await share_service.get_active_otp_clear(state, share_id)
+            if include_active_otp
+            else None
+        )
+    events = (pending + await share_service.list_audit(db, share_id))[:200]
+
     payload: dict = {
         "share": {
             "id": share["id"],
@@ -390,10 +442,10 @@ async def share_audit(
             "revoked_at": share["revoked_at"],
             "created_at": share["created_at"],
         },
-        "events": await share_service.list_audit(db, share_id),
+        "events": events,
     }
     if include_active_otp:
-        payload["active_otp"] = await share_service.get_active_otp_clear(db, share_id)
+        payload["active_otp"] = active_otp
     return payload
 
 
@@ -422,7 +474,8 @@ async def share_active_otp(
     # writes otp_clear for these shares still doesn't leak.
     if share.get("otp_delivery") == "email":
         return {"active_otp": None}
-    return {"active_otp": await share_service.get_active_otp_clear(db, share_id)}
+    async with open_state_db() as state:
+        return {"active_otp": await share_service.get_active_otp_clear(state, share_id)}
 
 
 @router.get("/{share_id}/documents")
@@ -466,10 +519,11 @@ async def share_sessions(
     await _require_admin_or_owner(db, current_user, share["patient_id"])
 
     cfg = get_config()
-    active = await share_service.list_active_sessions_for_share(
-        db, share_id, idle_timeout_minutes=cfg.share.idle_timeout_minutes
-    )
-    queued = await share_service.list_queued_for_share(db, share_id)
+    async with open_state_db() as state:
+        active = await share_service.list_active_sessions_for_share(
+            state, share_id, idle_timeout_minutes=cfg.share.idle_timeout_minutes
+        )
+        queued = await share_service.list_queued_for_share(state, share_id)
     return {"active": active, "queued": queued}
 
 
@@ -484,7 +538,7 @@ async def share_revoke_session(
     """Force-terminate a specific doctor session for this share.
 
     Idempotent: revoking an already-revoked row is a no-op. The next
-    request the doctor makes is rejected with 401 and they bounce back
+    request the doctor makes is rejected with 410 (session ended) and they bounce back
     to the landing page; queued waiters can immediately claim the slot.
     """
     share = await share_service.get_share_by_id(db, share_id)
@@ -492,7 +546,8 @@ async def share_revoke_session(
         raise HTTPException(status_code=404, detail="Share not found")
     await _require_admin_or_owner(db, current_user, share["patient_id"])
 
-    revoked = await share_service.revoke_session_by_rowid(db, share_id, rowid)
+    async with open_state_db() as state:
+        revoked = await share_service.revoke_session_by_rowid(state, share_id, rowid)
     await audit_log(
         db,
         current_user["id"],
@@ -519,7 +574,8 @@ async def share_drop_queue(
         raise HTTPException(status_code=404, detail="Share not found")
     await _require_admin_or_owner(db, current_user, share["patient_id"])
 
-    deleted = await share_service.delete_queue_entry_by_rowid(db, share_id, rowid)
+    async with open_state_db() as state:
+        deleted = await share_service.delete_queue_entry_by_rowid(state, share_id, rowid)
     await audit_log(
         db,
         current_user["id"],

@@ -23,6 +23,9 @@ prior session cookie:
 Token validity (active, not expired, not revoked) is checked on every
 call so a leaked URL stops working the moment the admin revokes the
 share.
+
+Every endpoint uses the share connection (:func:`get_share_db`): the
+share state store, with the export core publishes attached read-only.
 """
 
 from __future__ import annotations
@@ -35,8 +38,8 @@ from pydantic import BaseModel, Field
 
 from asclepius.audit.service import get_client_ip
 from asclepius.config import get_config
-from asclepius.db.connection import get_db
 from asclepius.email import EmailSendError, send_otp_email
+from asclepius.share import read_store
 from asclepius.share import service as share_service
 from asclepius.share.cookies import (
     clear_share_cookie,
@@ -51,6 +54,7 @@ from asclepius.share.dependencies import (
 )
 from asclepius.share.rate_limit import otp_request_allowed
 from asclepius.share.service import OtpCooldownError
+from asclepius.share.state import get_share_db
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +78,7 @@ def _otp_locked(retry_after: int) -> HTTPException:
 @router.get("/{token}/info")
 async def share_info(
     token: str,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Public, unauthenticated metadata about a share token.
 
@@ -95,8 +99,8 @@ async def share_info(
     disclosure; the win is that the doctor's UI never bluffs about
     how the code will arrive.
     """
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         return {"delivery": "manual"}
     delivery = share.get("otp_delivery") or "manual"
     return {"delivery": delivery}
@@ -106,7 +110,7 @@ async def share_info(
 async def request_otp(
     token: str,
     request: Request,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Generate and store a fresh OTP for this share.
 
@@ -118,8 +122,8 @@ async def request_otp(
     cfg = get_config()
     ip = get_client_ip(request) or "unknown"
 
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         # Constant-shape response — leaks nothing about token validity.
         return Response(status_code=204)
 
@@ -235,12 +239,12 @@ async def verify_otp(
     body: VerifyOtpRequest,
     request: Request,
     response: Response,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Exchange a valid OTP for a session cookie OR a queue token.
 
     On success when the share has no live session, a row is written to
-    ``document_share_sessions`` and the ``asclepius_share`` cookie is
+    the state store's ``sessions`` and the ``asclepius_share`` cookie is
     set with ``max_age = session TTL`` (returns ``status: "active"``).
 
     When the share is already bound to a live session on another device
@@ -257,8 +261,8 @@ async def verify_otp(
     ip = get_client_ip(request) or "unknown"
     user_agent = request.headers.get("user-agent")
 
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         # 410, not 401: fail2ban counts 401 toward an IP ban, and a doctor
         # on a revoked or expired link keeps retrying.
         raise HTTPException(status_code=410, detail="Invalid or expired share")
@@ -295,7 +299,9 @@ async def verify_otp(
         delivery = share.get("otp_delivery") or "manual"
         lock_every = max(1, cfg.share.share_lockout_after_failed)
         if failures >= cfg.share.share_revoke_after_failed:
-            await share_service.revoke_share(db, share["id"])
+            # Revoked on the share side at once; core ingests the flag,
+            # revokes the share in its own DB and rebuilds the export.
+            await share_service.self_revoke_share(db, share["id"])
             await share_service.write_audit(
                 db,
                 share_id=share["id"],
@@ -408,7 +414,7 @@ async def verify_otp(
 async def claim_session(
     request: Request,
     response: Response,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Promote a queue token into a real session, or report still-busy.
 
@@ -488,7 +494,7 @@ async def claim_session(
 async def cancel_queue(
     request: Request,
     response: Response,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Explicit cancel from the waiting UI. Idempotent."""
     cfg = get_config()
@@ -514,7 +520,7 @@ async def cancel_queue(
 @router.post("/heartbeat")
 async def heartbeat(
     request: Request,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ) -> dict:
     """Bump ``last_seen_at`` on the current share session.
 
@@ -552,7 +558,7 @@ async def heartbeat(
 async def logout(
     request: Request,
     response: Response,
-    db: aiosqlite.Connection = Depends(get_db),
+    db: aiosqlite.Connection = Depends(get_share_db),
 ):
     """Revoke the current share session and clear its cookie.
 

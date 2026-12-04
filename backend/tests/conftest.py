@@ -24,6 +24,7 @@ os.environ["ASCLEPIUS_CONFIG_PATH"] = "nonexistent.yaml"
 os.environ["ASCLEPIUS_ENV"] = "development"
 os.environ["ASCLEPIUS_COOKIE_SECURE"] = "0"
 os.environ["ASCLEPIUS_SECRET_KEY"] = "test-secret-key-that-is-at-least-32-chars-long"
+os.environ["ASCLEPIUS_SHARE_SECRET_KEY"] = "test-share-secret-key-independent-of-the-core-key"
 
 
 @pytest.fixture(scope="session")
@@ -66,6 +67,15 @@ async def db(db_path):
 # Shared headers for every authenticated request — mirrors the frontend
 # axios defaults so CSRF middleware accepts the request.
 _AUTH_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
+
+
+@pytest.fixture(autouse=True)
+def _share_export_dirs(tmp_path, monkeypatch):
+    """Keep the share export and state directories inside each test's tmp
+    dir. Their default is a sibling of the DB's parent directory, which
+    under pytest is shared by every test of the run."""
+    monkeypatch.setenv("ASCLEPIUS_SHARE_EXPORT_DIR", str(tmp_path / "share-export"))
+    monkeypatch.setenv("ASCLEPIUS_SHARE_STATE_DIR", str(tmp_path / "share-state"))
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,7 @@
 """YAML loader, legacy-format migrations, and credential resolution."""
 
+import hashlib
+import hmac
 import logging
 import os
 import secrets as _secrets
@@ -11,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from .models import (
+    DEFAULT_SECRET_PLACEHOLDER,
     KNOWN_SECRET_PLACEHOLDERS,
     SECRET_PLACEHOLDER_MARKERS,
     AppConfig,
@@ -127,7 +130,13 @@ def _migrate_vision_extraction_ocr_yaml(data: dict) -> bool:
 
 
 def _persist_yaml(data: dict) -> None:
-    """Write the raw YAML dict back to disk at ASCLEPIUS_CONFIG_PATH."""
+    """Write the raw YAML dict back to disk at ASCLEPIUS_CONFIG_PATH.
+
+    Never in share mode: there the file is ``share-settings.yaml`` on a
+    read-only mount, owned by core. A migration still applies in memory.
+    """
+    if run_mode() == "share":
+        return
     config_path = os.environ.get("ASCLEPIUS_CONFIG_PATH", "config/settings.yaml")
     path = Path(config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -584,26 +593,104 @@ def _is_placeholder_secret(value: str) -> bool:
     return any(marker in lowered for marker in SECRET_PLACEHOLDER_MARKERS)
 
 
+SHARE_SECRET_ENV = "ASCLEPIUS_SHARE_SECRET_KEY"
+CORE_SECRET_ENV = "ASCLEPIUS_SECRET_KEY"
+_SHARE_KEY_DEV_FALLBACK_CONTEXT = b"asclepius-share-secret-dev-fallback-v1"
+_SECRET_HINT = '`python -c "import secrets; print(secrets.token_urlsafe(48))"`'
+
+
+def run_mode() -> str:
+    """Run mode from ``ASCLEPIUS_MODE``: ``core`` (default) or ``share``."""
+    raw = os.environ.get("ASCLEPIUS_MODE", "core").strip().lower()
+    return raw if raw in ("core", "share") else "core"
+
+
+def get_share_secret_key() -> str:
+    """The share secret key (``ASCLEPIUS_SHARE_SECRET_KEY``).
+
+    Independent of the core ``SECRET_KEY``; both containers hold it. It
+    keys the OTP hash and the encrypted manual OTP (``share/atrest.py``).
+    It is read from the environment only and never written to any
+    settings file.
+
+    Production refuses to start without it (see
+    :func:`_validate_production_config`). Development, where it may be
+    unset for a local run, falls back to a value derived from the core
+    key, with a warning at config load.
+    """
+    raw = os.environ.get(SHARE_SECRET_ENV, "").strip()
+    if raw:
+        return raw
+    config = get_config()
+    if config.server.environment.lower() == "production":
+        raise RuntimeError(f"{SHARE_SECRET_ENV} is not set.")
+    return hmac.new(
+        config.auth.secret_key.encode("utf-8"), _SHARE_KEY_DEV_FALLBACK_CONTEXT, hashlib.sha256
+    ).hexdigest()
+
+
+def _secret_problems(name: str, value: str) -> list[str]:
+    if _is_placeholder_secret(value):
+        return [f"{name} is still the placeholder; generate one with {_SECRET_HINT}."]
+    if len(value) < 32:
+        return [f"{name} must be at least 32 characters."]
+    return []
+
+
+def _secret_key_problems(config: AppConfig) -> list[str]:
+    """Secret checks for the current run mode.
+
+    Core holds both keys, and they must differ. The share container holds
+    only the share key: the core key in its environment or in its
+    settings file is refused, so a stale ``.env`` or a full
+    ``settings.yaml`` cannot hand it back.
+    """
+    problems: list[str] = []
+    share_key = os.environ.get(SHARE_SECRET_ENV, "").strip()
+    missing_share = (
+        f"{SHARE_SECRET_ENV} is not set; generate one with {_SECRET_HINT} "
+        "and give it to both containers."
+    )
+    if run_mode() == "share":
+        if os.environ.get(CORE_SECRET_ENV, "").strip():
+            problems.append(
+                f"{CORE_SECRET_ENV} is set in share mode; the share container must not "
+                "hold the core secret key. Remove it from this container's environment."
+            )
+        if config.auth.secret_key != DEFAULT_SECRET_PLACEHOLDER:
+            problems.append(
+                "auth.secret_key is present in the share-mode settings file; point "
+                "ASCLEPIUS_CONFIG_PATH at share-settings.yaml, not settings.yaml."
+            )
+        if share_key:
+            problems.extend(_secret_problems(SHARE_SECRET_ENV, share_key))
+        else:
+            problems.append(missing_share)
+        return problems
+
+    problems.extend(_secret_problems(CORE_SECRET_ENV, config.auth.secret_key))
+    if not share_key:
+        problems.append(missing_share)
+    else:
+        problems.extend(_secret_problems(SHARE_SECRET_ENV, share_key))
+        if share_key == config.auth.secret_key:
+            problems.append(f"{SHARE_SECRET_ENV} must differ from {CORE_SECRET_ENV}.")
+    return problems
+
+
 def _validate_production_config(config: AppConfig) -> None:
     """Refuse to run in production with insecure defaults.
 
     Checked invariants:
-    - Secret key is not the placeholder and is at least 32 bytes.
+    - The secret keys for the run mode are set, are not placeholders and
+      are at least 32 characters (:func:`_secret_key_problems`).
     - Secure cookies are enabled (HTTPS assumed behind a reverse proxy).
 
     In development we only log warnings so local ``uvicorn --reload`` stays
     friction-free.
     """
     is_prod = config.server.environment.lower() == "production"
-    problems: list[str] = []
-
-    if _is_placeholder_secret(config.auth.secret_key):
-        problems.append(
-            "ASCLEPIUS_SECRET_KEY is still the placeholder; generate one with "
-            '`python -c "import secrets; print(secrets.token_urlsafe(48))"`.'
-        )
-    elif len(config.auth.secret_key) < 32:
-        problems.append("ASCLEPIUS_SECRET_KEY must be at least 32 characters.")
+    problems = _secret_key_problems(config)
 
     if is_prod and not config.auth.cookie_secure:
         problems.append(

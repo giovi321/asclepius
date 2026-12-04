@@ -19,7 +19,7 @@ caller keeps working unchanged:
 
 from __future__ import annotations
 
-from asclepius.share.audit import list_audit, write_audit
+from asclepius.share.audit import list_audit, list_pending_state_audit, write_audit
 from asclepius.share.otp import (
     OtpCooldownError,
     _last_otp_age_seconds,
@@ -30,6 +30,7 @@ from asclepius.share.otp import (
     lock_share_otp,
     otp_lock_remaining_seconds,
     reset_consecutive_failures,
+    self_revoke_share,
     verify_otp,
 )
 from asclepius.share.queue import (
@@ -48,6 +49,7 @@ from asclepius.share.sessions import (
     list_active_sessions_for_share,
     revoke_session,
     revoke_session_by_rowid,
+    revoke_sessions_for_share,
     session_active,
     session_row_id,
     touch_session,
@@ -91,6 +93,7 @@ __all__ = [
     # audit
     "write_audit",
     "list_audit",
+    "list_pending_state_audit",
     # shares
     "get_share_by_token",
     "get_share_by_id",
@@ -111,6 +114,7 @@ __all__ = [
     "issue_otp",
     "bump_consecutive_failures",
     "reset_consecutive_failures",
+    "self_revoke_share",
     "lock_share_otp",
     "otp_lock_remaining_seconds",
     "count_email_otps_today",
@@ -126,6 +130,7 @@ __all__ = [
     "get_active_session_for_share",
     "list_active_sessions_for_share",
     "revoke_session_by_rowid",
+    "revoke_sessions_for_share",
     # queue
     "enqueue_for_share",
     "get_queue_entry",

@@ -42,13 +42,18 @@ pip install -c requirements.txt -e ".[dev]"
 
 ### Run the backend
 
+Run these from the repository root. The backend reads `config/settings.yaml` relative to the working directory, and `config/` is at the repository root, not in `backend/`.
+
 ```bash
 # Create config
 cp config/settings.example.yaml config/settings.yaml
 # Edit settings.yaml - configure at least one entry in llm.providers (and, if using the Vision-LLM flow, vision.providers)
 
-# Create vault directories
-mkdir -p vault/inbox vault/patients vault/unclassified
+# Keep the vault and the database inside the checkout (git-ignored).
+# The example file uses absolute /vault paths meant for the container;
+# these two variables override them. The vault directories are created at startup.
+export ASCLEPIUS_VAULT_PATH="$PWD/vault"
+export ASCLEPIUS_DB_PATH="$PWD/vault/asclepius.sqlite"
 
 # Development mode: the placeholder secret key and plain-HTTP cookies
 # are logged as warnings instead of stopping the app, and /docs is served
@@ -58,6 +63,8 @@ export ASCLEPIUS_COOKIE_SECURE=0
 # Run with auto-reload
 uvicorn asclepius.main:app --reload --port 8000
 ```
+
+`ASCLEPIUS_VAULT_PATH` replaces `vault.root_path` and derives the inbox, patients and unclassified paths from it. It does not move the database, so `ASCLEPIUS_DB_PATH` is set separately. On Windows, set the same variables with `$env:NAME = "value"` in PowerShell.
 
 The backend API is available at `http://localhost:8000`, with the OpenAPI viewer at `/docs`. Without `ASCLEPIUS_ENV=development` the app runs in production mode and refuses to start with the example secret key. On a fresh database the setup token for the wizard is printed to the backend log.
 

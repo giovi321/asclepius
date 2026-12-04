@@ -5,14 +5,14 @@ title: "Authentication"
 Asclepius uses session-based authentication with signed cookies. All API endpoints (except login, setup, and health check) require a valid session.
 
 :::danger[Local auth is intentionally minimal, use OIDC]
-The built-in `/api/auth/login` endpoint is a basic username/password check with **no rate limiting, no account lockout, no MFA, and no password-strength enforcement**. It is meant for single-user LAN installs and first-launch setup only.
+The built-in `/api/auth/login` endpoint is a username/password check with a per-IP, per-username limit on failed attempts, but **no account lockout and no MFA**. The only password rule is a minimum length (12) in the setup wizard. It is meant for single-user LAN installs and first-launch setup only.
 
 **Do not expose Asclepius directly to the public internet.** For any multi-user or remote-access deployment, configure an OIDC provider (see the [OIDC authentication](#oidc-authentication) section below), [Authentik](https://goauthentik.io/), Keycloak, and Auth0 are all supported, and consider disabling the local password flow entirely.
 :::
 
 ## First-time setup
 
-On a fresh installation (no users in the database), the `/api/setup/status` endpoint returns `{"needs_setup": true}`. The frontend detects this and redirects to the setup wizard, which calls `/api/setup/complete` to create the first admin user and patient. The request must carry the setup token printed to the `asclepius-core` log at startup (or `ASCLEPIUS_SETUP_TOKEN`). This endpoint only works when no users exist, it returns `400` once setup is complete.
+On a fresh installation (no users in the database), the `/api/setup/status` endpoint returns `{"needs_setup": true}`. The frontend detects this and redirects to the setup wizard, which calls `/api/setup/complete` to create the first admin user and patient. The request must carry the setup token printed to the `asclepius-core` log at startup (or `ASCLEPIUS_SETUP_TOKEN`). A wrong token returns `403`. This endpoint only works when no users exist, it returns `400` once setup is complete; the check and the admin insert run in one write transaction, so concurrent requests cannot both create an admin.
 
 ## Session authentication
 
@@ -37,6 +37,8 @@ Content-Type: application/json
   "display_name": "Admin"
 }
 ```
+
+Failed logins are counted per client IP and username. After `auth.login_max_attempts` failures (default 5) within `auth.login_window_seconds` (default 300) the endpoint answers `429` until the window passes; a successful login clears the counter. The client IP is taken from `X-Forwarded-For` as described under [Security model → Trusted proxy count](../../admin-guide/security-model/#trusted-proxy-count).
 
 On success, a signed session cookie (`asclepius_session`) is set with:
 
@@ -105,7 +107,7 @@ GET /api/auth/oidc/enabled
 GET /api/auth/oidc/login
 ```
 
-Redirects the browser to the OIDC provider's authorization endpoint. A signed state cookie is set for CSRF protection.
+Redirects the browser to the OIDC provider's authorization endpoint with `state`, a `nonce` and a PKCE `S256` challenge. The state, nonce and PKCE verifier are kept in a signed cookie.
 
 ### OIDC callback
 
@@ -115,21 +117,23 @@ GET /api/auth/oidc/callback?code=...&state=...
 
 Handles the OIDC provider's callback:
 
-1. Verifies the state parameter against the signed cookie
-2. Exchanges the authorization code for tokens
-3. Retrieves user info from the provider
-4. Creates or updates the local user
-5. Sets a session cookie
-6. Redirects to the application root (`/`)
+1. Compares the returned `state` with the value in the signed cookie
+2. Exchanges the authorization code for tokens, sending the PKCE verifier
+3. Checks the ID token's issuer, audience, expiry and nonce; a token response without an ID token is refused
+4. Retrieves user info from the provider
+5. Finds the local user by the ID token's issuer and subject (`iss`, `sub`), binding an unbound account with a matching username once, or creates the user when `auto_create_user` is on. A username already bound to a different identity is refused with `403`, unless role sync maps the new identity to admin (see [User management → How OIDC works](../../admin-guide/user-management/#how-oidc-works))
+6. Sets a session cookie
+7. Redirects to the application root (`/`)
 
 ## Authorization
 
-After authentication, access to patient data is controlled by the `user_patient_access` table:
+After authentication, access to patient data is decided in one place (`backend/asclepius/authz.py`):
 
-- Each user must be explicitly granted access to each patient
-- Roles: `owner` (full access) or `viewer` (read-only)
-- All document and patient endpoints check access before returning data
-- Users without access to a patient receive a `403 Forbidden` response
+- Users with the global `admin` role may read and change everything, without explicit grants
+- Every other user needs a row in `user_patient_access` per patient. The grant role is `owner`, `editor` or `viewer`. Any grant allows reads; changes need `owner` or `editor`
+- The user who uploaded a document may always read and change that document
+- Documents and imaging studies with no patient yet (unclassified) are visible only to admins and their uploader
+- Users without access receive a `403 Forbidden` response
 
 ## Session management (admin)
 

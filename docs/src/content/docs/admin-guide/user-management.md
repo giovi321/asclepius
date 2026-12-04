@@ -9,14 +9,15 @@ On the very first launch (when no users exist in the database) Asclepius shows a
 1. Your **admin account** (username, password, display name)
 2. Your **first patient profile** (pre-filled from your display name, fully editable)
 
-The wizard automatically logs you in after completion. It only appears once.
+The wizard asks for the setup token that `asclepius-core` prints to its log while the database has no users (or the value of `ASCLEPIUS_SETUP_TOKEN`), so only someone with access to the host can claim the first admin account. See [Installation → First launch](../../getting-started/installation/#first-launch-setup-wizard). The wizard automatically logs you in after completion. It only appears once.
 
 ## Local authentication
 
 Asclepius uses session-based authentication:
 
 - Passwords are hashed with bcrypt
-- Sessions are server-side: the cookie carries a signed session id that maps to a row in the `sessions` table. See [Session Management](session-management/) for listing and revoking active logins.
+- Failed logins are rate-limited per client IP and username (`auth.login_max_attempts`, default 5 per `auth.login_window_seconds`, default 300); there is no account lockout
+- Sessions are server-side: the cookie carries a signed session id that maps to a row in the `sessions` table. See [Session Management](../session-management/) for listing and revoking active logins.
 - Session lifetime is configurable via `auth.session_ttl_hours` (default: 720 hours / 30 days)
 
 ## Managing users
@@ -30,8 +31,13 @@ Asclepius uses session-based authentication:
 
 ### Editing users
 
-- Change a user's display name or password from the Users list
+- Change a user's display name, password or role from the Users list
+- Changing a password or role revokes every session of that user, so a stolen cookie stops working. When you edit yourself, your current session is kept
 - Users cannot delete themselves
+
+### User roles
+
+Each account has a global role: `admin`, `editor` or `viewer`. Only `admin` changes what the account can do: admins see and change every patient without a grant, and only admins reach settings, users, sessions, backups and the audit log. For `editor` and `viewer` accounts the per-patient grants below decide everything.
 
 ### Deleting users
 
@@ -49,14 +55,17 @@ Each user must be explicitly granted access to each patient:
 
 | Role | Permissions |
 |------|------------|
-| `owner` | Full access: view, edit, delete documents, reassign patients, manage events |
+| `owner` | Full access: everything `editor` can do, plus edit or delete the patient, move documents off this patient and create doctor shares |
+| `editor` | View and edit: upload, edit, delete documents, manage events, links and imaging metadata. Cannot move a document off this patient |
 | `viewer` | Read-only access to the patient's documents and data |
+
+The user who uploaded a document can always read and change it. Documents and imaging studies that have no patient yet are visible only to admins and their uploader.
 
 ### Granting access
 
 1. Go to **Settings → Users**
 2. Click the user's row to open the **Access** modal
-3. Pick a role (`owner` or `viewer`) from the role dropdown
+3. Pick a role (`owner`, `editor` or `viewer`) from the role dropdown
 4. Tick the patients you want the user to access, the list is **multi-select**, so you can add or revoke multiple patients at once
 5. Click **Save**
 
@@ -109,6 +118,22 @@ All OIDC settings can also be changed from **Settings** > **OIDC/SSO** in the we
 |---------|---------|-------------|
 | `username_claim` | `preferred_username` | OIDC claim to use as the username |
 | `display_name_claim` | `name` | OIDC claim to use as the display name |
+
+### Role sync and admin recovery
+
+With `sync_roles: true` the local global role is recomputed on every SSO login from the groups in `roles_claim` (default `groups`; a dotted path such as `realm_access.roles` works for Keycloak). The first match wins in the order `admin_roles`, `editor_roles`, `viewer_roles`; no match gives `default_role` (default `viewer`).
+
+```yaml
+oidc:
+  sync_roles: true
+  roles_claim: "groups"
+  admin_roles: ["asclepius-admins"]
+  editor_roles: []
+  viewer_roles: []
+  default_role: "viewer"
+```
+
+Keep at least one admin in a group listed in `admin_roles`. If that IdP user is ever deleted and recreated, it gets a new subject and the bound account would refuse it; an identity in an admin group re-links the account instead, and the re-link is logged. Without role sync, recovery needs a local admin to sign in with a password.
 
 ### Setting up Authentik
 

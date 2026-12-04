@@ -176,7 +176,7 @@ This is why the Translation defaults are useful: they let you pin a specific OCR
 
 ## Security model
 
-- The URL token is 32 bytes of `secrets.token_urlsafe`. Stored both as a sha256 (for lookup) and in plaintext (so the dashboard can re-copy the link). In a self-hosted personal-records setup, DB read access already exposes everything else (PHI, audit, sessions), so the token doesn't expand the threat surface.
+- The URL token is 32 bytes of `secrets.token_urlsafe`. It is stored as a SHA-256 (for lookup) and as an encrypted copy so the dashboard can re-copy the link (see share secrets at rest below).
 - Sessions are absolute 2-hour TTL with no sliding refresh. After 2 hours the doctor must request a new OTP.
 - Cookie is `asclepius_share`, scoped to `/api/share`, `HttpOnly`, `Secure`, `SameSite=Strict` — distinct from the regular admin cookie so a share session can never be promoted into an account session.
 - Translate is rate-limited per-session (1 request / 30s) and per-share (20 / rolling hour). Configurable via `share.translate_per_session_seconds` and `share.translate_per_share_per_hour`.

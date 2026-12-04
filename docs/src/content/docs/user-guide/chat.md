@@ -82,7 +82,7 @@ Chat lets you ask questions about a patient's medical history in plain language.
 
 1. **Patient context rollup**. Before the LLM sees the question, `build_patient_context` assembles a short summary of the active patient and attaches it to the system prompt: identity (name, DOB, sex), the last 10 documents, the last 20 lab results, and the last 10 medications. This runs on every turn so simple questions ("what's my date of birth?", "what was my last blood test?") never need a SQL round-trip.
 2. **SQL generation**. For anything outside the rollup, the LLM turns your natural-language question into a SQL query against the structured tables (`documents`, `lab_results`, `encounters`, `medications`, …).
-3. **Query execution**. The SQL runs against SQLite, scoped to patients you have access to.
+3. **Query execution**. The SQL runs in a sandbox: a separate read-only connection where the patient tables hold only the active patient's rows, so the query cannot reach another patient whatever its `WHERE` clause says. Only `SELECT` statements on those tables and on shared reference tables are allowed; users, sessions and the schema tables are off limits. A query stops after 5 seconds and returns at most 100 rows. A question without a selected patient is refused unless you are an admin.
 4. **Answer generation**. The LLM uses the patient rollup and any rows it got back to compose a natural-language reply.
 5. **Source documents**. Every document referenced in the conversation is listed in the **Source documents** sidebar to the right, newest answer first. Click a row to jump to its detail page. When the LLM's SQL touches the `documents` table but forgets to select `documents.id`, the backend falls back to matching the result rows against the documents table by `original_filename` / `doc_date` / `doc_type` (scoped to the active patient) so the sidebar still populates.
 
@@ -96,6 +96,8 @@ Chat lets you ask questions about a patient's medical history in plain language.
 - "How has my hemoglobin changed over time?"
 - "When is my next follow-up appointment?"
 
+Answers are rendered as Markdown with two restrictions, because the model's output can be steered by text inside a document: links only work when they point at a document in Asclepius (`/documents/<id>`, or a source file name that resolves to one), anything else is shown as plain text, and images are never rendered.
+
 ## Chat history
 
 Chat history is persisted per user and per patient, including the source documents attached to each assistant reply, so reloading the page restores the links exactly as they were. Click **Start new chat** in the header to clear the current conversation. That removes the chat history for the active user/patient pair on the server (`DELETE /api/chat/history`) and empties the visible message list.
@@ -107,7 +109,7 @@ The chat system prompt and SQL generation prompt can be customized from **Settin
 - `chat_system` -- The system prompt that defines the assistant's personality and behavior
 - `sql_generation` -- The prompt that instructs the LLM how to generate SQL queries from questions
 
-See [LLM Configuration](../admin-guide/llm-configuration/#custom-prompts) for details.
+See [LLM Configuration](../../admin-guide/llm-configuration/#custom-prompts) for details.
 
 ## Limitations
 
@@ -115,3 +117,5 @@ See [LLM Configuration](../admin-guide/llm-configuration/#custom-prompts) for de
 - The patient-context rollup is bounded (10 most recent documents, 20 most recent labs, 10 most recent medications). Older items are only reachable through the SQL path.
 - Complex analytical questions may produce incorrect SQL queries
 - Response quality depends on the LLM model used (larger models produce better SQL)
+- Each user can send 10 messages per minute and 300 per day; above that the server answers `429` until the window passes
+- A single query returns at most 100 rows and is cancelled after 5 seconds

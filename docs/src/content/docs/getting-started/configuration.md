@@ -2,7 +2,7 @@
 title: "Configuration"
 ---
 
-All settings are defined in `config/settings.yaml`. Environment variables can override specific values. Settings can also be changed at runtime from the web UI under **Settings**.
+All settings are defined in `settings.yaml` (`ASCLEPIUS_CONFIG_PATH`; with the bundled compose file that is `./data/settings.yaml` on the host). Environment variables can override specific values. Settings can also be changed at runtime from the web UI under **Settings**.
 
 ## Full Configuration Reference
 
@@ -10,6 +10,8 @@ All settings are defined in `config/settings.yaml`. Environment variables can ov
 server:
   host: "0.0.0.0"         # Bind address
   port: 8000               # Internal port (container)
+  environment: "production"  # production enforces the secret-key and cookie checks
+  trusted_proxy_count: 1   # Proxies that append to X-Forwarded-For (env: ASCLEPIUS_TRUSTED_PROXY_COUNT)
 
 database:
   path: "/vault/asclepius.sqlite"  # SQLite database path
@@ -21,8 +23,12 @@ vault:
   unclassified_path: "/vault/unclassified"  # Docs without a patient
 
 auth:
-  secret_key: "change-me-in-production"  # Session signing key
+  secret_key: "change-me-in-production"  # Placeholder: production refuses to start with it
   session_ttl_hours: 720                 # Session lifetime (30 days)
+  cookie_secure: true                    # Secure cookies; production refuses false
+  min_password_length: 12                # Setup wizard password minimum
+  login_max_attempts: 5                  # Failed logins per IP + username per window
+  login_window_seconds: 300
 
 # OIDC / SSO (Authentik, Keycloak, etc.)
 oidc:
@@ -34,6 +40,13 @@ oidc:
   auto_create_user: true      # Create user on first OIDC login
   username_claim: "preferred_username"  # OIDC claim for username
   display_name_claim: "name"           # OIDC claim for display name
+  sync_roles: false           # Recompute the local role from roles_claim on every login
+  roles_claim: "groups"       # Dotted path to the groups/roles list in userinfo
+  admin_roles: []             # IdP groups mapped to admin (also the re-link recovery path)
+  editor_roles: []
+  viewer_roles: []
+  default_role: "viewer"      # Role when sync is on and nothing matches
+  hide_password_login: false  # UI only; /api/auth/login stays available
 
 # Shared connections referenced by provider entries via `credential_id`.
 # Concurrency limits and retry policies live here so models on the same
@@ -137,7 +150,9 @@ share:
   session_ttl_minutes: 120
   otp_ttl_minutes: 10
   otp_max_attempts: 5                # Wrong-code attempts on a single OTP
-  share_lockout_after_failed: 3      # Consecutive verify failures → share auto-revoked
+  share_lockout_after_failed: 3      # Every N consecutive verify failures lock the share
+  share_lockout_minutes: 15          # Length of that lock (request-otp and verify-otp answer 429)
+  share_revoke_after_failed: 10      # Consecutive failures after which the share is revoked
   email_otp_resend_cooldown_seconds: 30   # Min gap between two request-otp calls
   email_otp_daily_cap: 20            # Max OTP emails per share per rolling 24 h
   email_otp_subject: "Your access code for medical records"
@@ -153,6 +168,7 @@ share:
   max_translation_chars: 50000               # absolute cap on stored translated_text
   translation_max_expansion_ratio: 10.0      # reject if len(out) > ratio × max(len(in), 200)
   translation_audit_enabled: true            # write translate_region_done to share audit log
+  region_max_area_fraction: 0.5              # largest region a doctor may frame (fraction of the page)
 ```
 
 ## Providers and processing flows
@@ -175,7 +191,7 @@ The pipeline tries providers in priority order; on failure it falls through to t
 
 `pipeline.default_flow` only affects **new uploads**. Existing documents can be reprocessed with any of four modes (OCR+LLM, OCR only, LLM only, Vision-LLM) from the document detail page.
 
-See [LLM & OCR Configuration](../admin-guide/llm-configuration/) for full details, YAML examples, and recommended models.
+See [LLM & OCR Configuration](../../admin-guide/llm-configuration/) for full details, YAML examples, and recommended models.
 
 ### Concurrency caps
 
@@ -231,7 +247,7 @@ oidc:
   display_name_claim: "name"
 ```
 
-See [User Management](../admin-guide/user-management/) for details on configuring SSO.
+See [User Management](../../admin-guide/user-management/) for details on configuring SSO.
 
 ## SMTP
 
@@ -265,15 +281,17 @@ The email body and subject for the OTP message live under `share.email_otp_subje
 ## Security
 
 :::caution[Change the secret key]
-Always change `auth.secret_key` in production. Use a random string of at least 32 characters.
+Always set your own secret key in production (`SECRET_KEY` in `.env` with the bundled compose file). With `server.environment: production` the app refuses to start when the key is shorter than 32 characters, is one of the example values shipped in the repo, or contains a placeholder marker such as `REPLACE_ME` or `change-me`. It also refuses to start with `auth.cookie_secure` off. In development these problems are only logged.
 
 :::
 
-Generate a secure key:
+Generate a key:
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
+
+The key signs session and OIDC state cookies, keys the share code hashes and derives the key that encrypts the stored copy of each share link and manual share code. Changing it signs every user out, invalidates pending share codes and removes the admin's copy-link and code read-back for existing shares, so back it up with the database. See [Security model](../../admin-guide/security-model/) for the other operator settings.
 
 ## Environment Variable Overrides
 
@@ -282,7 +300,7 @@ These environment variables override `settings.yaml` values:
 | Variable | Overrides |
 |----------|-----------|
 | `ASCLEPIUS_SECRET_KEY` | `auth.secret_key` |
-| `ASCLEPIUS_ENV` | `server.environment` (`development` or `production`) |
+| `ASCLEPIUS_ENV` | `server.environment` (`development` or `production`). Production enforces the secret-key and cookie checks and turns off `/openapi.json`, `/docs` and `/redoc`; the share container never serves them |
 | `ASCLEPIUS_COOKIE_SECURE` | `auth.cookie_secure` (truthy value enables Secure cookies) |
 | `ASCLEPIUS_CORS_ORIGINS` | `server.cors_origins` (comma-separated list) |
 | `ASCLEPIUS_VAULT_PATH` | `vault.root_path` and all sub-paths |
@@ -291,7 +309,7 @@ These environment variables override `settings.yaml` values:
 | `ASCLEPIUS_ANTHROPIC_API_KEY` | `api_key` on the first `llm.providers` entry of type `claude` (creates one if none exists) |
 | `ASCLEPIUS_GOOGLE_VISION_KEY` | `ocr.google_vision_key` (also enables `cloud_ocr_enabled`) |
 | `ASCLEPIUS_CONFIG_PATH` | Path to `settings.yaml` (default: `config/settings.yaml`) |
-| `ASCLEPIUS_MODE` | Run mode: `core` (full app, default) or `share` (public doctor-share surface only — mounts `/api/share/*` and `/share/...` SPA pages, returns 404 for everything else; see [Doctor shares → Publishing the share surface](../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet)) |
+| `ASCLEPIUS_MODE` | Run mode: `core` (full app, default) or `share` (public doctor-share surface only — mounts `/api/share/*` and `/share/...` SPA pages, returns 404 for everything else; see [Doctor shares → Publishing the share surface](../../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet)) |
 | `ASCLEPIUS_SHARE_PUBLIC_URL` | `share.public_base_url` — pin every generated share link to this origin (e.g. `https://med.example.com`). Required for split-host deployments; leave empty when admin and doctor share one hostname. |
 | `ASCLEPIUS_SMTP_PASSWORD` | `smtp.password` — inject the SMTP password without writing it to `settings.yaml`. When both are set, the env var wins on every restart. Recommended for container deployments where credentials are managed by an external secrets store. |
 | `FORWARDED_ALLOW_IPS` | uvicorn trust list for `X-Forwarded-*` headers (`*` = any). Needed so `X-Forwarded-Proto` from your proxy reaches the app; narrow it to your reverse-proxy IP when you know it. The client IP is not taken from this list, see `ASCLEPIUS_TRUSTED_PROXY_COUNT`. |

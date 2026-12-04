@@ -151,7 +151,7 @@ Routing reprocess through the same queue as uploads — instead of spawning it a
 
 In `core` mode the worker thread is launched by `start_watcher()` alongside the inbox file watcher and the scheduled-document sweeper.
 
-In `share` mode the inbox watcher and scheduled-doc sweeper are **not** started — the public surface has no admin uploads to ingest, and a duplicate inbox watcher in a sibling container would race the core watcher on the same files. But the doctor's translate endpoint still enqueues `translate_region` jobs onto the in-process queue, so a translate-only worker is launched by `start_translate_worker()`. Same `_spawn_worker` underneath, same liveness watchdog (5 s tick, respawn on death), same credential-keyed gate. Each container drains its own queue; jobs the doctor triggers never cross the process boundary.
+In `share` mode the inbox watcher and scheduled-doc sweeper are **not** started — the public surface has no admin uploads to ingest, and a duplicate inbox watcher in a sibling container would race the core watcher on the same files. But the doctor's translate endpoint still enqueues `translate_region` jobs onto the in-process queue, so a translate-only worker is launched by `start_translate_worker()`. Same `_spawn_worker` underneath, same liveness watchdog (5 s tick, respawn on death), same credential-keyed gate, but started with `idle_inbox_sweep=False` (the watchdog respawn passes it too), so the share container never walks the inbox; only the core watcher sweeps it. Each container drains its own queue; jobs the doctor triggers never cross the process boundary.
 
 When a file appears in `vault/inbox/`:
 
@@ -168,6 +168,7 @@ Configuration:
 | `pipeline.poll_interval_seconds` | `5` | How often to check for new files |
 | `pipeline.retry_interval_seconds` | `300` | Wait before retrying failed extractions |
 | `pipeline.max_retries` | `3` | Maximum retry attempts |
+| `pipeline.max_ocr_pages` | `500` | Most pages of one document that are OCR'd or sent to a vision model; later pages are skipped and logged |
 
 ## DICOM Zip Handling
 
@@ -237,7 +238,7 @@ The `provider_name` stored in the database is the user-configured display name (
 ### Tesseract (Local)
 
 1. For PDFs: try embedded text first (from digital PDFs)
-2. If embedded text is insufficient (<50 chars): render pages at 300 DPI and OCR each page
+2. If embedded text is insufficient (<50 chars): render pages at 300 DPI, lowered per page so one rendered page stays under 40 megapixels, and OCR each page. Images above that size are shrunk before Tesseract. At most `pipeline.max_ocr_pages` pages are processed, and rasterising and Tesseract run in a worker thread off the event loop
 3. Calculate per-page confidence from Tesseract's word-level confidence scores
 4. For large documents (>20 pages): progress tracking per page
 
@@ -247,7 +248,7 @@ The `provider_name` stored in the database is the user-configured display name (
 2. Send each page image to the LLM (Claude, OpenAI, or Ollama with vision model)
 3. LLM transcribes all visible text, preserving structure
 4. Transient failures (ReadTimeout, ConnectError, HTTP 429/5xx) retry with per-credential backoff (defaults to `[30, 60, 120]` seconds, configurable via `CredentialEntry.max_retries` / `retry_backoff_seconds`)
-5. Per-page calls are serialized through a **process-global** semaphore keyed by `credential_id`. All kinds (LLM, Vision-LLM, LLM-vision OCR) on the same credential share the same slots, so an Ollama server set to `max_concurrent=1` runs at most one request total — even when the FastAPI loop (chat, AI features) and the worker loop are both active. **Caveat:** the gate is in-memory, so split-mode deployments (a `core` container + a `share` container, see [Doctor shares](../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet)) each have their own copy. A credential reachable from both containers can run `2 × max_concurrent` requests in the absolute worst case. Halve the cap or use a dedicated credential per surface if your hardware can't handle the doubled ceiling.
+5. Per-page calls are serialized through a **process-global** semaphore keyed by `credential_id`. All kinds (LLM, Vision-LLM, LLM-vision OCR) on the same credential share the same slots, so an Ollama server set to `max_concurrent=1` runs at most one request total — even when the FastAPI loop (chat, AI features) and the worker loop are both active. **Caveat:** the gate is in-memory, so split-mode deployments (a `core` container + a `share` container, see [Doctor shares](../../admin-guide/doctor-shares/#publishing-the-share-surface-to-the-internet)) each have their own copy. A credential reachable from both containers can run `2 × max_concurrent` requests in the absolute worst case. Halve the cap or use a dedicated credential per surface if your hardware can't handle the doubled ceiling.
 6. Can use a **separate** provider/model/URL from the extraction LLM
 
 ### Remote Tesseract
@@ -277,7 +278,7 @@ Retries on transient failures are controlled per-credential (`max_retries`, `ret
 
 **Best for:** Documents where OCR quality is poor, or when you'd rather not maintain separate OCR + text-LLM stacks.
 
-**Recommended local model:** `qwen2.5vl:7b` (~6 GB VRAM) on Ollama. See [LLM & OCR Configuration](../admin-guide/llm-configuration/#vision-llm-providers) for the full size-vs-VRAM matrix.
+**Recommended local model:** `qwen2.5vl:7b` (~6 GB VRAM) on Ollama. See [LLM & OCR Configuration](../../admin-guide/llm-configuration/#vision-llm-providers) for the full size-vs-VRAM matrix.
 
 ## Two-Phase Extraction
 
@@ -294,6 +295,8 @@ Before classification, the pipeline searches for **similar previously-processed 
 3. Completed documents from the same facility
 4. FTS5 text similarity search (BM25 ranking on OCR text)
 
+The patient list in the prompt and the few-shot candidates are limited to the patients the uploader may write (plus the document's own patient), so one patient's names and OCR text never reach a prompt for another user's upload. Admin uploads and files without an uploader are not restricted.
+
 The system injects 1-2 compact examples (500-char OCR snippet + extraction result) into the classification prompt. If user corrections exist for an example document, the corrected values are used instead of the raw LLM output.
 
 Facility detection happens heuristically by matching known facility names against the first 500 characters of OCR text (the letterhead area).
@@ -303,7 +306,7 @@ Facility detection happens heuristically by matching known facility names agains
 A single prompt classifies the document and extracts basic metadata. The prompt is structured with the document content first, few-shot examples in the middle, and the JSON schema last (recency bias helps smaller models follow the schema).
 
 - **Document type** (one of 10 canonical values: invoice, prescription, specialist_report, surgical_report, discharge, lab_test, vaccination, medical_certificate, imaging_report, other)
-- **Patient name** (matched against existing patients)
+- **Patient name** (matched against the patients the uploader may write; LIKE wildcards are escaped and only a unique match is used. Admin uploads and files dropped straight into the inbox match against all patients)
 - **Doctor name** (matched/created in the doctors table, with alias)
 - **Facility name** (matched/created in the facilities table, with alias)
 - **Dates** (`event_date` for the medical event itself, `issued_date` for when the document was produced)

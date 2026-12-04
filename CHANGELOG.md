@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `./share-export` and `./share-state`, take the new compose file. Pending
   manual share codes are burned and must be requested again. See
   "Upgrading to the isolated share container" in the doctor shares guide.
+- The share container's translate worker no longer runs the idle inbox
+  sweep. Before, it walked the inbox every ~30 s, queried the database for
+  DICOM duplicates and tried to delete files (which the read-only vault
+  mount blocked). Only the core container touches the inbox now, as the
+  doctor-shares docs already stated.
 - Python runtime dependencies are pinned in `backend/requirements.txt`,
   generated from the built image. The Dockerfile and CI install with
   `-c requirements.txt`, so a rebuild no longer pulls whatever is newest;

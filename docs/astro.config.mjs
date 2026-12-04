@@ -83,6 +83,7 @@ export default defineConfig({
             { label: 'LLM Configuration', link: '/admin-guide/llm-configuration/' },
             { label: 'Doctor shares', link: '/admin-guide/doctor-shares/' },
             { label: 'Backup & Restore', link: '/admin-guide/backup-restore/' },
+            { label: 'Security model', link: '/admin-guide/security-model/' },
           ],
         },
         {

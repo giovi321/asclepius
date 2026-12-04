@@ -213,13 +213,24 @@ class InboxHandler(FileSystemEventHandler):
 AUTO_STOP_THRESHOLD = 5  # consecutive provider failures before auto-stopping
 
 
-def _spawn_worker(config: AppConfig, queue: PriorityQueue, app_state) -> threading.Thread:
+def _spawn_worker(
+    config: AppConfig,
+    queue: PriorityQueue,
+    app_state,
+    *,
+    idle_inbox_sweep: bool = True,
+) -> threading.Thread:
     """Start the pipeline worker daemon thread and stash a reference on
     app_state so the watchdog in ``start_watcher`` can detect when it
-    dies and respawn it."""
+    dies and respawn it.
+
+    ``idle_inbox_sweep`` is True only for the core watcher. The share
+    container's translate worker passes False: it must never walk or
+    delete files in the inbox."""
     worker = threading.Thread(
         target=_pipeline_worker,
         args=(config, queue, app_state),
+        kwargs={"idle_inbox_sweep": idle_inbox_sweep},
         daemon=True,
         name="pipeline-worker",
     )
@@ -230,8 +241,17 @@ def _spawn_worker(config: AppConfig, queue: PriorityQueue, app_state) -> threadi
     return worker
 
 
-def _pipeline_worker(config: AppConfig, queue: PriorityQueue, app_state=None) -> None:
-    """Worker thread that processes files. Runs in its own thread with its own event loop."""
+def _pipeline_worker(
+    config: AppConfig,
+    queue: PriorityQueue,
+    app_state=None,
+    *,
+    idle_inbox_sweep: bool = True,
+) -> None:
+    """Worker thread that processes files. Runs in its own thread with its own event loop.
+
+    With ``idle_inbox_sweep=False`` (share mode) the idle branch never runs
+    ``sweep_inbox``."""
     import asyncio
 
     async def _run():
@@ -254,7 +274,11 @@ def _pipeline_worker(config: AppConfig, queue: PriorityQueue, app_state=None) ->
                 # Run the inbox sweep after a stretch of idle ticks (~30s)
                 # so duplicate / orphan files left behind by a crashed
                 # process get cleaned up without a restart. The sweep
-                # is a fast no-op when the inbox is empty.
+                # is a fast no-op when the inbox is empty. Core only: the
+                # share container's translate worker has no business in
+                # the inbox.
+                if not idle_inbox_sweep:
+                    continue
                 idle_ticks_since_sweep += 1
                 if idle_ticks_since_sweep >= 15:
                     idle_ticks_since_sweep = 0
@@ -492,7 +516,7 @@ async def start_translate_worker(config: AppConfig, app_state=None) -> None:
         app_state.pipeline_auto_stopped = False
         app_state.pipeline_auto_stop_reason = ""
 
-    _spawn_worker(config, queue, app_state)
+    _spawn_worker(config, queue, app_state, idle_inbox_sweep=False)
     logger.info("Translate worker started (share mode)")
 
     # Watchdog: respawn the worker if its thread dies. Same logic as the
@@ -519,7 +543,7 @@ async def start_translate_worker(config: AppConfig, app_state=None) -> None:
                 new_queue: PriorityQueue = PriorityQueue()
                 if app_state is not None:
                     app_state.pipeline_queue = new_queue
-                _spawn_worker(config, new_queue, app_state)
+                _spawn_worker(config, new_queue, app_state, idle_inbox_sweep=False)
                 queue = new_queue
     except asyncio.CancelledError:
         logger.info("Translate worker stopped")

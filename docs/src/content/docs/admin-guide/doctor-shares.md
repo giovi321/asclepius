@@ -176,7 +176,7 @@ This is why the Translation defaults are useful: they let you pin a specific OCR
 
 ## Security model
 
-- The URL token is 32 bytes of `secrets.token_urlsafe`. Stored both as a sha256 (for lookup) and in plaintext (so the dashboard can re-copy the link). In a self-hosted personal-records setup, DB read access already exposes everything else (PHI, audit, sessions), so the token doesn't expand the threat surface.
+- The URL token is 32 bytes of `secrets.token_urlsafe`. It is stored as a SHA-256 (for lookup) and as an encrypted copy so the dashboard can re-copy the link (see share secrets at rest below).
 - Sessions are absolute 2-hour TTL with no sliding refresh. After 2 hours the doctor must request a new OTP.
 - Cookie is `asclepius_share`, scoped to `/api/share`, `HttpOnly`, `Secure`, `SameSite=Strict` — distinct from the regular admin cookie so a share session can never be promoted into an account session.
 - Translate is rate-limited per-session (1 request / 30s) and per-share (20 / rolling hour). Configurable via `share.translate_per_session_seconds` and `share.translate_per_share_per_hour`.
@@ -242,7 +242,7 @@ In share mode the FastAPI app starts with everything stripped except the doctor 
 | `/api/share/me`, `/documents/{id}`, `/file`, `/translate-region`, region-translation thumbnails | Mounted (doctor read surface) |
 | `/api/auth`, `/api/patients`, `/api/documents`, `/api/pipeline`, `/api/settings`, `/api/vault`, `/api/setup`, `/api/shares` (admin), every other admin router | **Not mounted — returns 404** |
 | Inbox watcher, backup scheduler | **Not started** — only the core container watches the shared inbox |
-| In-process pipeline worker | **Started** — drains the doctor's translate jobs locally (queue is per-process, not the SQLite `pipeline_queue` table) |
+| In-process pipeline worker | **Started** — drains the doctor's translate jobs locally (queue is per-process, not the SQLite `pipeline_queue` table). It does not run the idle inbox sweep |
 | SPA fallback | Serves the **share-only** frontend build (`/app/static-share`, no admin pages or admin API calls in it), and only for `/`, `/share`, and `/share/...`. `/admin`, `/login`, `/patients`, etc. return 404 |
 | `/openapi.json`, `/docs`, `/redoc` | **Not served** (core serves them only outside production) |
 | `/health` | Mounted; reports `{"status": "ok", "mode": "share"}` so you can verify the deployment |

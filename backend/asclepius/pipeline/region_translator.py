@@ -34,6 +34,8 @@ from asclepius.pipeline.stage_events import (
 )
 from asclepius.pipeline.state import PIPELINE_STATE
 from asclepius.pipeline.text_utils import strip_chandra_markup
+from asclepius.share import read_store as share_read_store
+from asclepius.share import regions as share_regions
 from asclepius.util.paths import safe_vault_join
 
 # Below this OCR-input length we use the floor instead of the actual
@@ -106,6 +108,12 @@ async def translate_region(
     timeline / region-translations list can show a placeholder; this
     worker fills in ocr_text, translated_text, and thumbnail_path on
     success, or surfaces the failure through stage events.
+
+    With ``share_id`` set (a doctor's request through a share) every read
+    of the document, its file and the prompt goes through
+    :mod:`asclepius.share.read_store`, and every row and thumbnail write
+    through :mod:`asclepius.share.regions`. Admin-originated jobs read and
+    write the core DB and the vault directly.
     """
     from asclepius.pipeline.processor import (
         register_running_task,
@@ -120,12 +128,23 @@ async def translate_region(
         target_language or getattr(config.llm, "translation_target_language", "") or "English"
     )
 
+    is_share_job = share_id is not None
+
+    async def _mark_failed(db: aiosqlite.Connection, reason: str) -> None:
+        if is_share_job:
+            await share_regions.mark_region_failed(db, region_row_id, reason)
+        else:
+            await _mark_region_failed(db, region_row_id, reason)
+
     async with open_db() as db:
-        cursor = await db.execute(
-            "SELECT id, file_path, original_filename FROM documents WHERE id = ?",
-            (doc_id,),
-        )
-        doc = await cursor.fetchone()
+        if is_share_job:
+            doc = await share_read_store.get_document_for_translate(db, doc_id)
+        else:
+            cursor = await db.execute(
+                "SELECT id, file_path, original_filename FROM documents WHERE id = ?",
+                (doc_id,),
+            )
+            doc = await cursor.fetchone()
         if not doc:
             unregister_running_task(doc_id, _current_task)
             return {"error": "Document not found"}
@@ -135,7 +154,10 @@ async def translate_region(
 
         vault_root = Path(config.vault.root_path)
         try:
-            pdf_path = safe_vault_join(vault_root, doc["file_path"])
+            if is_share_job:
+                pdf_path = share_read_store.resolve_shared_file(dict(doc), config)
+            else:
+                pdf_path = safe_vault_join(vault_root, doc["file_path"])
         except Exception as exc:
             unregister_running_task(doc_id, _current_task)
             return {"error": f"Invalid file path: {exc}"}
@@ -165,13 +187,13 @@ async def translate_region(
         try:
             pdf = fitz.open(str(pdf_path))
         except Exception as exc:
-            await _mark_region_failed(db, region_row_id, f"open_pdf: {exc}")
+            await _mark_failed(db, f"open_pdf: {exc}")
             unregister_running_task(doc_id, _current_task)
             return {"error": f"Failed to open PDF: {exc}"}
 
         try:
             if page < 1 or page > pdf.page_count:
-                await _mark_region_failed(db, region_row_id, "page_out_of_range")
+                await _mark_failed(db, "page_out_of_range")
                 return {"error": f"Page {page} out of range (1..{pdf.page_count})"}
             fz_page = pdf[page - 1]
             rect = fz_page.rect
@@ -181,7 +203,7 @@ async def translate_region(
             y1 = y0 + max(0.0, min(1.0, bbox["h"])) * rect.height
             clip = fitz.Rect(x0, y0, x1, y1)
             if clip.is_empty or clip.width < 2 or clip.height < 2:
-                await _mark_region_failed(db, region_row_id, "region_too_small")
+                await _mark_failed(db, "region_too_small")
                 return {"error": "Selected region is too small"}
 
             def _render_clip():
@@ -191,23 +213,31 @@ async def translate_region(
             try:
                 img = await asyncio.to_thread(_render_clip)
             except Exception as exc:
-                await _mark_region_failed(db, region_row_id, f"render: {exc}")
+                await _mark_failed(db, f"render: {exc}")
                 return {"error": f"Failed to render region: {exc}"}
         finally:
             pdf.close()
 
-        # Persist thumbnail under the vault root.
-        thumb_dir = vault_root / "region_translations" / str(doc_id)
-        thumb_dir.mkdir(parents=True, exist_ok=True)
+        # Persist the thumbnail: under the vault root for admin jobs, in
+        # the share thumbnail directory for share jobs.
         thumb_name = f"{uuid.uuid4().hex}.png"
+        if is_share_job:
+            thumb_dir = share_regions.thumbnail_dir(share_id, doc_id, config)
+            thumb_relpath = share_regions.thumbnail_relpath(share_id, doc_id, thumb_name)
+        else:
+            thumb_dir = vault_root / "region_translations" / str(doc_id)
+            thumb_relpath = (Path("region_translations") / str(doc_id) / thumb_name).as_posix()
+        thumb_dir.mkdir(parents=True, exist_ok=True)
         thumb_path = thumb_dir / thumb_name
         await asyncio.to_thread(img.save, str(thumb_path), format="PNG", optimize=True)
-        thumb_relpath = (Path("region_translations") / str(doc_id) / thumb_name).as_posix()
-        await db.execute(
-            "UPDATE region_translations SET thumbnail_path = ? WHERE id = ?",
-            (thumb_relpath, region_row_id),
-        )
-        await db.commit()
+        if is_share_job:
+            await share_regions.set_thumbnail_path(db, region_row_id, thumb_relpath)
+        else:
+            await db.execute(
+                "UPDATE region_translations SET thumbnail_path = ? WHERE id = ?",
+                (thumb_relpath, region_row_id),
+            )
+            await db.commit()
 
         try:
             # ─── OCR ───────────────────────────────────────────
@@ -223,14 +253,17 @@ async def translate_region(
                 # data-label captions and paragraph structure, just
                 # without the layout DOM.
                 ocr_text = strip_chandra_markup((ocr_text or "").strip())
-                await db.execute(
-                    "UPDATE region_translations SET ocr_text = ? WHERE id = ?",
-                    (ocr_text, region_row_id),
-                )
-                await db.commit()
+                if is_share_job:
+                    await share_regions.set_ocr_text(db, region_row_id, ocr_text)
+                else:
+                    await db.execute(
+                        "UPDATE region_translations SET ocr_text = ? WHERE id = ?",
+                        (ocr_text, region_row_id),
+                    )
+                    await db.commit()
 
             if not ocr_text:
-                await _mark_region_failed(db, region_row_id, "no_text_detected")
+                await _mark_failed(db, "no_text_detected")
                 return {"error": "No text detected in selected region"}
 
             # ─── Translate ─────────────────────────────────────
@@ -246,7 +279,10 @@ async def translate_region(
                 else:
                     llm = get_llm_provider(config)
 
-                prompt_template = await get_prompt(config.database.path, "translation")
+                if is_share_job:
+                    prompt_template = await share_read_store.get_translation_prompt(db, config)
+                else:
+                    prompt_template = await get_prompt(config.database.path, "translation")
                 user_message = prompt_template.format(
                     ocr_text=ocr_text,
                     target_language=resolved_target_language,
@@ -279,7 +315,7 @@ async def translate_region(
                         f"translation_too_long ({len(translated)} chars "
                         f"> {int(ratio)}× {denominator})"
                     )
-                    await _mark_region_failed(db, region_row_id, reason)
+                    await _mark_failed(db, reason)
                     if config.share.translation_audit_enabled and share_id is not None:
                         await _audit_translation_done(
                             db,
@@ -312,13 +348,22 @@ async def translate_region(
                     or llm_provider_id
                     or "default"
                 )
-                await db.execute(
-                    """UPDATE region_translations
-                          SET translated_text = ?, llm_model = ?, target_language = ?
-                        WHERE id = ?""",
-                    (translated, model_label, resolved_target_language, region_row_id),
-                )
-                await db.commit()
+                if is_share_job:
+                    await share_regions.set_translation(
+                        db,
+                        region_row_id,
+                        translated_text=translated,
+                        llm_model=model_label,
+                        target_language=resolved_target_language,
+                    )
+                else:
+                    await db.execute(
+                        """UPDATE region_translations
+                              SET translated_text = ?, llm_model = ?, target_language = ?
+                            WHERE id = ?""",
+                        (translated, model_label, resolved_target_language, region_row_id),
+                    )
+                    await db.commit()
 
                 if config.share.translation_audit_enabled and share_id is not None:
                     await _audit_translation_done(
@@ -347,14 +392,14 @@ async def translate_region(
                 from asclepius.pipeline.processor import cancelled_docs
 
                 cancelled_docs.discard(doc_id)
-                await _mark_region_failed(db, region_row_id, "cancelled")
+                await _mark_failed(db, "cancelled")
             except Exception:
                 pass
             raise
         except Exception as exc:
             logger.exception("Region translation failed for doc=%d", doc_id)
             error_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-            await _mark_region_failed(db, region_row_id, error_msg[:500])
+            await _mark_failed(db, error_msg[:500])
             return {"error": error_msg}
         finally:
             unregister_running_task(doc_id, _current_task)

@@ -37,6 +37,7 @@ from asclepius.audit.service import get_client_ip
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
 from asclepius.email import EmailSendError, send_otp_email
+from asclepius.share import read_store
 from asclepius.share import service as share_service
 from asclepius.share.cookies import (
     clear_share_cookie,
@@ -95,8 +96,8 @@ async def share_info(
     disclosure; the win is that the doctor's UI never bluffs about
     how the code will arrive.
     """
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         return {"delivery": "manual"}
     delivery = share.get("otp_delivery") or "manual"
     return {"delivery": delivery}
@@ -118,8 +119,8 @@ async def request_otp(
     cfg = get_config()
     ip = get_client_ip(request) or "unknown"
 
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         # Constant-shape response — leaks nothing about token validity.
         return Response(status_code=204)
 
@@ -257,8 +258,8 @@ async def verify_otp(
     ip = get_client_ip(request) or "unknown"
     user_agent = request.headers.get("user-agent")
 
-    share = await share_service.get_share_by_token(db, token)
-    if not share or not share_service.is_share_active(share):
+    share = await read_store.get_share_by_token(db, token)
+    if not share or not read_store.is_share_active(share):
         # 410, not 401: fail2ban counts 401 toward an IP ban, and a doctor
         # on a revoked or expired link keeps retrying.
         raise HTTPException(status_code=410, detail="Invalid or expired share")

@@ -107,7 +107,7 @@ def test_legacy_share_translate_endpoint_removed(share_app):
 
 
 def test_child_rows_are_allowlisted(share_app):
-    from asclepius.share.doctor_routes import _DOCTOR_CHILD_FIELDS
+    from asclepius.share.allowlist import DOCTOR_CHILD_FIELDS
 
     app, vault, db_path = share_app
     with TestClient(app) as client:
@@ -142,7 +142,7 @@ def test_child_rows_are_allowlisted(share_app):
         for table in ("lab_results", "medications", "vaccinations"):
             assert len(body[table]) == 1, table
             row = body[table][0]
-            assert set(row) <= _DOCTOR_CHILD_FIELDS[table], (table, set(row))
+            assert set(row) <= DOCTOR_CHILD_FIELDS[table], (table, set(row))
             assert "patient_id" not in row
             assert "document_id" not in row
         assert body["lab_results"][0]["test_name_original"] == "Hb"

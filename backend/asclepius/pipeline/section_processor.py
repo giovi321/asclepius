@@ -217,7 +217,8 @@ async def process_with_sections(
             try:
                 sum_prompt = (
                     "Summarize this medical document section in 1-2 sentences "
-                    "in English:\n\n" + section["text"][:3000]
+                    f"in {config.llm.canonical_language or 'English'}:\n\n"
+                    + section["text"][:3000]
                 )
                 summary = await llm._generate(sum_prompt, force_json=False)
                 summary = summary.strip()[:500]

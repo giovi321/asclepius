@@ -1,4 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import LanguageSelect from "@/components/layout/LanguageSelect";
 import { LogOut, Moon, Sun } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -26,6 +28,7 @@ export interface NavDrawerProps {
 export default function NavDrawer({ open, onOpenChange }: NavDrawerProps) {
   const { user, logout } = useAuth();
   const location = useLocation();
+  const { t } = useTranslation();
   const { theme, toggleTheme } = useTheme();
 
   const navLink = (item: (typeof NAV_ITEMS)[number]) => {
@@ -43,7 +46,7 @@ export default function NavDrawer({ open, onOpenChange }: NavDrawerProps) {
         )}
       >
         <Icon className="h-4 w-4 flex-shrink-0" />
-        <span>{item.label}</span>
+        <span>{t(item.label)}</span>
       </Link>
     );
   };
@@ -74,6 +77,7 @@ export default function NavDrawer({ open, onOpenChange }: NavDrawerProps) {
           {SECONDARY_NAV_ITEMS.map(navLink)}
         </nav>
 
+        <LanguageSelect className="mb-2 w-full" />
         <div className="flex items-center justify-between border-t pt-2 pb-safe">
           <a
             href="https://github.com/giovi321/asclepius"

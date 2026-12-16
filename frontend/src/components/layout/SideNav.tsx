@@ -1,4 +1,6 @@
 import { Link, useLocation } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import LanguageSelect from "@/components/layout/LanguageSelect";
 import { LogOut, Moon, Sun } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -26,6 +28,7 @@ export interface SideNavProps {
 export default function SideNav({ collapsed, className }: SideNavProps) {
   const { user, logout } = useAuth();
   const location = useLocation();
+  const { t } = useTranslation();
   const { theme, toggleTheme } = useTheme();
 
   return (
@@ -55,7 +58,7 @@ export default function SideNav({ collapsed, className }: SideNavProps) {
             <Link
               key={item.path}
               to={item.path}
-              title={collapsed ? item.label : undefined}
+              title={collapsed ? t(item.label) : undefined}
               className={cn(
                 "flex items-center gap-3 rounded-md px-3 py-2 text-sm transition-colors",
                 collapsed && "justify-center px-0",
@@ -65,7 +68,7 @@ export default function SideNav({ collapsed, className }: SideNavProps) {
               )}
             >
               <Icon className="h-4 w-4 flex-shrink-0" />
-              {!collapsed && <span>{item.label}</span>}
+              {!collapsed && <span>{t(item.label)}</span>}
             </Link>
           );
         })}
@@ -74,6 +77,7 @@ export default function SideNav({ collapsed, className }: SideNavProps) {
       {/* Footer: patient + icon row + version link */}
       <div className="space-y-2 p-3">
         {!collapsed && <PatientSelector variant="block" />}
+        {!collapsed && <LanguageSelect className="w-full" />}
 
         <div>
           <div
@@ -89,8 +93,8 @@ export default function SideNav({ collapsed, className }: SideNavProps) {
                 <Link
                   key={item.path}
                   to={item.path}
-                  title={item.label}
-                  aria-label={item.label}
+                  title={t(item.label)}
+                  aria-label={t(item.label)}
                   className={cn(
                     "rounded-md p-2 transition-colors",
                     isActive

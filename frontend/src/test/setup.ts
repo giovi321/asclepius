@@ -3,6 +3,7 @@
 // rendered DOM between tests. Wired in via the `test.setupFiles` entry in
 // vite.config.ts.
 import "@testing-library/jest-dom/vitest";
+import "@/i18n";
 import React from "react";
 import { afterEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";

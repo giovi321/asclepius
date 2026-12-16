@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Infrastructure for localizing the web interface (i18next / react-i18next):
+  typed keys with English as the source of truth, per-key fallback to English,
+  and a per-browser language picker. Navigation and page titles are translated
+  to Italian; other screens follow in separate changes.
+
 ### Security
 
 - The public share container no longer holds core's data or secrets. It

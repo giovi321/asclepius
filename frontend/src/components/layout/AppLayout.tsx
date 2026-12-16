@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import SideNav from "@/components/layout/SideNav";
@@ -34,7 +35,9 @@ function PageSkeleton() {
  * mobile URL-bar collapse), with per-history-entry scroll restoration.
  */
 export default function AppLayout() {
+  const { t } = useTranslation();
   const location = useLocation();
+  const titleKey = pageTitleFor(location.pathname);
   const { isDesktop } = useBreakpoint();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
@@ -63,7 +66,7 @@ export default function AppLayout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
-          title={pageTitleFor(location.pathname)}
+          title={titleKey ? t(titleKey) : ""}
           onOpenDrawer={() => setDrawerOpen(true)}
           onToggleSidebar={toggleSidebar}
         />

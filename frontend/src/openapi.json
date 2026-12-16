@@ -99,7 +99,7 @@
       "post": {
         "tags": ["share-public"],
         "summary": "Verify Otp",
-        "description": "Exchange a valid OTP for a session cookie OR a queue token.\n\nOn success when the share has no live session, a row is written to\n``document_share_sessions`` and the ``asclepius_share`` cookie is\nset with ``max_age = session TTL`` (returns ``status: \"active\"``).\n\nWhen the share is already bound to a live session on another device\nwe instead mint a short-lived queue token, set\n``asclepius_share_queue``, and return ``status: \"queued\"`` (HTTP\n202). The doctor's frontend then polls ``/claim`` until the active\nsession dies (logout, idle, TTL, revocation).\n\nThe OTP is consumed in either branch \u2014 the doctor proved possession\nof the code; whether they get the session immediately or have to\nwait depends on the share's state, not on the code's validity.",
+        "description": "Exchange a valid OTP for a session cookie OR a queue token.\n\nOn success when the share has no live session, a row is written to\nthe state store's ``sessions`` and the ``asclepius_share`` cookie is\nset with ``max_age = session TTL`` (returns ``status: \"active\"``).\n\nWhen the share is already bound to a live session on another device\nwe instead mint a short-lived queue token, set\n``asclepius_share_queue``, and return ``status: \"queued\"`` (HTTP\n202). The doctor's frontend then polls ``/claim`` until the active\nsession dies (logout, idle, TTL, revocation).\n\nThe OTP is consumed in either branch \u2014 the doctor proved possession\nof the code; whether they get the session immediately or have to\nwait depends on the share's state, not on the code's validity.",
         "operationId": "verify_otp_api_share__token__verify_otp_post",
         "parameters": [
           {
@@ -312,7 +312,7 @@
       "get": {
         "tags": ["share-doctor"],
         "summary": "Share Serve File",
-        "description": "Stream a watermarked copy of the document file.\n\nThe original vault bytes are never streamed unmodified \u2014 every\nresponse is a fresh in-memory render with the doctor's identity\nburned onto every page (PDF) or composited onto the image (PNG/JPG).",
+        "description": "Stream a watermarked copy of the document file.\n\nThe source is the export's copy of the vault file. Its bytes are never\nstreamed unmodified \u2014 every response is a fresh in-memory render with the doctor's identity\nburned onto every page (PDF) or composited onto the image (PNG/JPG).",
         "operationId": "share_serve_file_api_share_documents__doc_id__file_get",
         "parameters": [
           {
@@ -395,61 +395,11 @@
         }
       }
     },
-    "/api/share/documents/{doc_id}/translate": {
-      "post": {
-        "tags": ["share-doctor"],
-        "summary": "Share Translate",
-        "description": "DEPRECATED: whole-document translation via the doctor surface.\n\nKept for backward compatibility (the e2e test still exercises it)\nbut the doctor UI no longer exposes a button. Use\n``/documents/{doc_id}/translate-region`` with a full-page bbox\n(x=0, y=0, w=1, h=1) instead \u2014 that path is rate-limited the same\nway and lets the doctor pick which page to translate.",
-        "operationId": "share_translate_api_share_documents__doc_id__translate_post",
-        "deprecated": true,
-        "parameters": [
-          {
-            "name": "doc_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Doc Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ShareTranslateRequest",
-                "default": {}
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/share/documents/{doc_id}/translate-region": {
       "post": {
         "tags": ["share-doctor"],
         "summary": "Share Translate Region",
-        "description": "Region translate \u2014 same behaviour as the admin endpoint, scoped\nto the share and rate-limited like ``share_translate``.\n\nProvider resolution order (each falls through if missing):\n1. The body override sent by the doctor's UI.\n2. The per-share defaults the admin saved at share-creation time.\n3. The system's first-enabled provider.",
+        "description": "Region translate \u2014 same pipeline as the admin endpoint, scoped\nto the share, size-capped and rate-limited.\n\nProvider resolution order (each falls through if missing):\n1. The per-share defaults the admin saved at share-creation time.\n2. The system translation default.\n3. The system's first-enabled provider.",
         "operationId": "share_translate_region_api_share_documents__doc_id__translate_region_post",
         "parameters": [
           {
@@ -5035,7 +4985,7 @@
       "get": {
         "tags": ["settings"],
         "summary": "Download Backup",
-        "description": "Download a SQLite backup of the database (admin only).",
+        "description": "Download a SQLite backup of the database (admin only).\n\nThe snapshot holds every patient's records, so it is written into a\nfresh 0700 directory as a 0600 file and deleted once the response has\nbeen sent. Each download is audited.",
         "operationId": "download_backup_api_settings_backup_get",
         "responses": {
           "200": {
@@ -5266,7 +5216,7 @@
       "get": {
         "tags": ["settings"],
         "summary": "Get Llm Providers",
-        "description": "Get the ordered list of LLM providers.",
+        "description": "Get the ordered list of LLM providers.\n\nNon-admins get only what the provider pickers need (id, name, model).",
         "operationId": "get_llm_providers_api_settings_llm_providers_get",
         "responses": {
           "200": {
@@ -5325,7 +5275,7 @@
       "get": {
         "tags": ["settings"],
         "summary": "Get Ocr Providers",
-        "description": "Get the ordered list of OCR providers.",
+        "description": "Get the ordered list of OCR providers (picker fields only for non-admins).",
         "operationId": "get_ocr_providers_api_settings_ocr_providers_get",
         "responses": {
           "200": {
@@ -5384,7 +5334,7 @@
       "get": {
         "tags": ["settings"],
         "summary": "Get Vision Providers",
-        "description": "Get the ordered list of Vision-LLM providers.",
+        "description": "Get the ordered list of Vision-LLM providers (picker fields only for non-admins).",
         "operationId": "get_vision_providers_api_settings_vision_providers_get",
         "responses": {
           "200": {
@@ -6803,7 +6753,7 @@
       "delete": {
         "tags": ["shares"],
         "summary": "Share Revoke Session",
-        "description": "Force-terminate a specific doctor session for this share.\n\nIdempotent: revoking an already-revoked row is a no-op. The next\nrequest the doctor makes is rejected with 401 and they bounce back\nto the landing page; queued waiters can immediately claim the slot.",
+        "description": "Force-terminate a specific doctor session for this share.\n\nIdempotent: revoking an already-revoked row is a no-op. The next\nrequest the doctor makes is rejected with 410 (session ended) and they bounce back\nto the landing page; queued waiters can immediately claim the slot.",
         "operationId": "share_revoke_session_api_shares__share_id__sessions__rowid__delete",
         "parameters": [
           {
@@ -9822,7 +9772,9 @@
           "smtp_timeout_seconds": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "maximum": 60.0,
+                "minimum": 1.0
               },
               {
                 "type": "null"
@@ -9862,6 +9814,45 @@
               }
             ],
             "title": "Share Lockout After Failed"
+          },
+          "share_lockout_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1440.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Lockout Minutes"
+          },
+          "share_revoke_after_failed": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Revoke After Failed"
+          },
+          "share_region_max_area_fraction": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Region Max Area Fraction"
           },
           "share_email_otp_daily_cap": {
             "anyOf": [
@@ -9971,6 +9962,12 @@
               }
             ],
             "title": "Patient Sex"
+          },
+          "setup_token": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Setup Token",
+            "default": ""
           }
         },
         "type": "object",
@@ -10109,23 +10106,6 @@
         "type": "object",
         "required": ["page", "bbox"],
         "title": "ShareTranslateRegionRequest"
-      },
-      "ShareTranslateRequest": {
-        "properties": {
-          "target_language": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Language"
-          }
-        },
-        "type": "object",
-        "title": "ShareTranslateRequest"
       },
       "SmtpTestRequest": {
         "properties": {

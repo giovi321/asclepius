@@ -97,7 +97,7 @@ export interface paths {
      * @description Exchange a valid OTP for a session cookie OR a queue token.
      *
      *     On success when the share has no live session, a row is written to
-     *     ``document_share_sessions`` and the ``asclepius_share`` cookie is
+     *     the state store's ``sessions`` and the ``asclepius_share`` cookie is
      *     set with ``max_age = session TTL`` (returns ``status: "active"``).
      *
      *     When the share is already bound to a live session on another device
@@ -277,8 +277,8 @@ export interface paths {
      * Share Serve File
      * @description Stream a watermarked copy of the document file.
      *
-     *     The original vault bytes are never streamed unmodified — every
-     *     response is a fresh in-memory render with the doctor's identity
+     *     The source is the export's copy of the vault file. Its bytes are never
+     *     streamed unmodified — every response is a fresh in-memory render with the doctor's identity
      *     burned onto every page (PDF) or composited onto the image (PNG/JPG).
      */
     get: operations["share_serve_file_api_share_documents__doc_id__file_get"];
@@ -317,33 +317,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/api/share/documents/{doc_id}/translate": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Share Translate
-     * @deprecated
-     * @description DEPRECATED: whole-document translation via the doctor surface.
-     *
-     *     Kept for backward compatibility (the e2e test still exercises it)
-     *     but the doctor UI no longer exposes a button. Use
-     *     ``/documents/{doc_id}/translate-region`` with a full-page bbox
-     *     (x=0, y=0, w=1, h=1) instead — that path is rate-limited the same
-     *     way and lets the doctor pick which page to translate.
-     */
-    post: operations["share_translate_api_share_documents__doc_id__translate_post"];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/api/share/documents/{doc_id}/translate-region": {
     parameters: {
       query?: never;
@@ -355,12 +328,12 @@ export interface paths {
     put?: never;
     /**
      * Share Translate Region
-     * @description Region translate — same behaviour as the admin endpoint, scoped
-     *     to the share and rate-limited like ``share_translate``.
+     * @description Region translate — same pipeline as the admin endpoint, scoped
+     *     to the share, size-capped and rate-limited.
      *
      *     Provider resolution order (each falls through if missing):
-     *     1. The body override sent by the doctor's UI.
-     *     2. The per-share defaults the admin saved at share-creation time.
+     *     1. The per-share defaults the admin saved at share-creation time.
+     *     2. The system translation default.
      *     3. The system's first-enabled provider.
      */
     post: operations["share_translate_region_api_share_documents__doc_id__translate_region_post"];
@@ -2039,6 +2012,10 @@ export interface paths {
     /**
      * Download Backup
      * @description Download a SQLite backup of the database (admin only).
+     *
+     *     The snapshot holds every patient's records, so it is written into a
+     *     fresh 0700 directory as a 0600 file and deleted once the response has
+     *     been sent. Each download is audited.
      */
     get: operations["download_backup_api_settings_backup_get"];
     put?: never;
@@ -2159,6 +2136,8 @@ export interface paths {
     /**
      * Get Llm Providers
      * @description Get the ordered list of LLM providers.
+     *
+     *     Non-admins get only what the provider pickers need (id, name, model).
      */
     get: operations["get_llm_providers_api_settings_llm_providers_get"];
     /**
@@ -2182,7 +2161,7 @@ export interface paths {
     };
     /**
      * Get Ocr Providers
-     * @description Get the ordered list of OCR providers.
+     * @description Get the ordered list of OCR providers (picker fields only for non-admins).
      */
     get: operations["get_ocr_providers_api_settings_ocr_providers_get"];
     /**
@@ -2206,7 +2185,7 @@ export interface paths {
     };
     /**
      * Get Vision Providers
-     * @description Get the ordered list of Vision-LLM providers.
+     * @description Get the ordered list of Vision-LLM providers (picker fields only for non-admins).
      */
     get: operations["get_vision_providers_api_settings_vision_providers_get"];
     /**
@@ -2872,7 +2851,7 @@ export interface paths {
      * @description Force-terminate a specific doctor session for this share.
      *
      *     Idempotent: revoking an already-revoked row is a no-op. The next
-     *     request the doctor makes is rejected with 401 and they bounce back
+     *     request the doctor makes is rejected with 410 (session ended) and they bounce back
      *     to the landing page; queued waiters can immediately claim the slot.
      */
     delete: operations["share_revoke_session_api_shares__share_id__sessions__rowid__delete"];
@@ -3663,6 +3642,12 @@ export interface components {
       share_email_otp_body?: string | null;
       /** Share Lockout After Failed */
       share_lockout_after_failed?: number | null;
+      /** Share Lockout Minutes */
+      share_lockout_minutes?: number | null;
+      /** Share Revoke After Failed */
+      share_revoke_after_failed?: number | null;
+      /** Share Region Max Area Fraction */
+      share_region_max_area_fraction?: number | null;
       /** Share Email Otp Daily Cap */
       share_email_otp_daily_cap?: number | null;
       /** Share Email Otp Resend Cooldown Seconds */
@@ -3688,6 +3673,11 @@ export interface components {
       patient_date_of_birth?: string | null;
       /** Patient Sex */
       patient_sex?: string | null;
+      /**
+       * Setup Token
+       * @default
+       */
+      setup_token: string;
     };
     /** ShareAddDocumentsRequest */
     ShareAddDocumentsRequest: {
@@ -3734,11 +3724,6 @@ export interface components {
       /** Page */
       page: number;
       bbox: components["schemas"]["RegionBbox"];
-      /** Target Language */
-      target_language?: string | null;
-    };
-    /** ShareTranslateRequest */
-    ShareTranslateRequest: {
       /** Target Language */
       target_language?: string | null;
     };
@@ -4171,41 +4156,6 @@ export interface operations {
       cookie?: never;
     };
     requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": unknown;
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["HTTPValidationError"];
-        };
-      };
-    };
-  };
-  share_translate_api_share_documents__doc_id__translate_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        doc_id: number;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        "application/json": components["schemas"]["ShareTranslateRequest"];
-      };
-    };
     responses: {
       /** @description Successful Response */
       200: {

@@ -56,6 +56,11 @@ export function TextField({
       )}
       <input
         type={type}
+        // Password managers otherwise fill these with the user's own login.
+        autoComplete={type === "password" ? "new-password" : "off"}
+        data-1p-ignore
+        data-lpignore="true"
+        data-bwignore="true"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}

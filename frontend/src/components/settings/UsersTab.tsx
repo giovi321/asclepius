@@ -176,6 +176,10 @@ export default function UsersTab() {
         <div className="rounded-lg border p-4 space-y-3 max-w-md">
           <Input
             type="text"
+            autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore="true"
             placeholder="Username"
             value={newUser.username}
             onChange={(e) =>
@@ -184,6 +188,10 @@ export default function UsersTab() {
           />
           <Input
             type="password"
+            autoComplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore="true"
             placeholder="Password"
             value={newUser.password}
             onChange={(e) =>

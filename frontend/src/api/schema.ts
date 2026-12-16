@@ -2905,12 +2905,18 @@ export interface components {
     };
     /** Body_replace_document_file_api_documents__doc_id__replace_file_post */
     Body_replace_document_file_api_documents__doc_id__replace_file_post: {
-      /** File */
+      /**
+       * File
+       * Format: binary
+       */
       file: string;
     };
     /** Body_upload_document_api_documents_upload_post */
     Body_upload_document_api_documents_upload_post: {
-      /** File */
+      /**
+       * File
+       * Format: binary
+       */
       file: string;
     };
     /** ChatRequest */

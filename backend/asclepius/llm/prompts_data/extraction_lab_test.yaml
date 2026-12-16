@@ -6,6 +6,11 @@ default: |-
   "Cholesterol LDL", "Transaminasi GPT"). Do not translate or substitute canonical codes —
   a downstream step matches names to the canonical table.
 
+  Extract only the results of the current report. Reports often attach earlier results for
+  comparison (a page or table titled e.g. "Referto dei risultati precedenti", "Previous
+  results", "Storico", or columns of values from older dates). Skip all of those: they
+  belong to another report. If the text contains only such results, return an empty list.
+
   Respond in JSON only. No markdown.
 
   {{

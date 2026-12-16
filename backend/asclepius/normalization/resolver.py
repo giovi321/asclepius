@@ -49,6 +49,27 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _LAB_PREFIX_RE = re.compile(r"^(s|sg)\s*-\s*")
 _URINE_PREFIX_RE = re.compile(r"^u\s*-\s*")
 
+# Glucose tolerance curve (OGTT) points carry the time in the test name
+# ("curva oraria dopo 30'", "glucose T+120"). They must share one canonical
+# test: the frontend's OGTT chart plots the rows of a single test against the
+# minutes it parses from each name (frontend/src/lib/ogtt.ts).
+_OGTT_KEY = "glucose tolerance curve (ogtt)"
+_GLUCOSE_RE = re.compile(r"\b(gluc|glyc|glic|glukos|ogtt)", re.I)
+_CURVE_RE = re.compile(r"\b(curva|ogtt|carico|tolleranza|tolerance|toleranz)", re.I)
+_TIME_RE = re.compile(
+    r"(?:^|[\s_\-(])t\s*[+\-]?\s*\d{1,3}\b"  # T0, T+30, T 120
+    r"|\b\d{1,3}\s*['\u2032\u2019`]"  # 60', 90′
+    r"|\b\d{1,3}\s*(?:m|min|minuti|minutes?)\b"  # 60 min
+    r"|\b\d{1,2}\s*(?:h|hr|hours?|ora|ore|std)\b",  # 2 h, 2 ore
+    re.I,
+)
+
+
+def _is_ogtt_point(name: str) -> bool:
+    return bool(_GLUCOSE_RE.search(name)) and bool(
+        _CURVE_RE.search(name) or _TIME_RE.search(name)
+    )
+
 
 def _alias_key(entity: str, text: str) -> str:
     """Comparison key for exact alias matching."""
@@ -59,6 +80,8 @@ def _alias_key(entity: str, text: str) -> str:
         # "U-" marks a urine sample: same key as sample_type == "urine".
         if _URINE_PREFIX_RE.match(key):
             key = _URINE_PREFIX_RE.sub("", key).removesuffix(" (urine)") + " (urine)"
+        if not key.endswith("(urine)") and _is_ogtt_point(key):
+            key = _OGTT_KEY
     return key
 
 

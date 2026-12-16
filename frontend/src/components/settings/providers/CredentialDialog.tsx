@@ -129,6 +129,10 @@ export default function CredentialDialog({
             <span className="text-sm font-medium">Base URL</span>
             <input
               type="text"
+              autoComplete="off"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore="true"
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder={
@@ -150,6 +154,10 @@ export default function CredentialDialog({
             <span className="text-sm font-medium">API Key</span>
             <input
               type="password"
+              autoComplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore="true"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder={
@@ -221,7 +229,11 @@ export default function CredentialDialog({
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={saving} className="px-4 py-1.5">
+          <Button
+            onClick={handleSave}
+            disabled={saving}
+            className="px-4 py-1.5"
+          >
             <Save className="h-3.5 w-3.5" />
             {saving ? "Saving..." : "Save"}
           </Button>

@@ -51,3 +51,25 @@ def test_urine_prefix_without_sample_type():
     )
     assert blood != prefixed
     assert prefixed == urine == both
+
+
+def test_glucose_curve_points_share_one_test():
+    """The OGTT chart plots the rows of one test, so every point must land there."""
+    ids = _resolve(
+        ("P-Glucosio curva oraria Basale", "blood"),
+        ("P-Glucosio curva oraria dopo 30'", "blood"),
+        ("P-Glucosio curva oraria dopo 120'", "blood"),
+        ("Glucose T+60", "blood"),
+        ("Glicemia 90 min", "blood"),
+    )
+    assert len(set(ids)) == 1
+
+
+def test_plain_glucose_is_not_a_curve_point():
+    curve, fasting, hba1c, urine = _resolve(
+        ("P-Glucosio curva oraria dopo 30'", "blood"),
+        ("Glicemia a digiuno", "blood"),
+        ("Emoglobina glicata (HbA1c)", "blood"),
+        ("Glucosio 60'", "urine"),
+    )
+    assert len({curve, fasting, hba1c, urine}) == 4

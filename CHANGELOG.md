@@ -176,6 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Glucose tolerance curve points ("curva oraria dopo 30'", "T+60") resolve
+  to one lab test again. Exact name matching gave each time point its own
+  test, which broke the OGTT chart.
+
 - Importing a DICOM study that matches no patient failed on fresh installs:
   `schema.sql` declared `imaging_studies.patient_id` NOT NULL while the
   ingest stores unclassified studies with a NULL patient. The column is now

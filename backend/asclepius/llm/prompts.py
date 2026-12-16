@@ -104,7 +104,9 @@ def canonical_language_directive(language: str | None) -> str:
         f"JSON output (summaries, canonical names, findings, notes, descriptions, "
         f"translations, etc.) in {language}. Keep codes (ISO 4217, ICD-10, LOINC, "
         f"canonical_code values drawn from the provided mappings, language_detected) "
-        f"untouched. Field keys and the JSON schema must remain as specified.\n\n"
+        f"untouched. Field keys and the JSON schema must remain as specified. "
+        f"This overrides any instruction below that asks for English, including "
+        f"fields whose name ends in _en.\n\n"
     )
 
 

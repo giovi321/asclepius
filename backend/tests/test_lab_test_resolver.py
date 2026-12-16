@@ -43,3 +43,11 @@ def test_prefix_case_and_marks_are_ignored():
 def test_urine_is_separate_from_blood():
     blood, urine = _resolve(("Glucosio", "blood"), ("Glucosio", "urine"))
     assert blood != urine
+
+
+def test_urine_prefix_without_sample_type():
+    blood, prefixed, urine, both = _resolve(
+        ("Glucosio", "blood"), ("U-Glucosio", None), ("Glucosio", "urine"), ("U-Glucosio", "urine")
+    )
+    assert blood != prefixed
+    assert prefixed == urine == both

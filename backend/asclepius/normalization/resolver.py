@@ -46,7 +46,8 @@ FUZZY_THRESHOLD = 85
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
-_LAB_PREFIX_RE = re.compile(r"^(s|sg|u)\s*-\s*")
+_LAB_PREFIX_RE = re.compile(r"^(s|sg)\s*-\s*")
+_URINE_PREFIX_RE = re.compile(r"^u\s*-\s*")
 
 
 def _alias_key(entity: str, text: str) -> str:
@@ -55,6 +56,9 @@ def _alias_key(entity: str, text: str) -> str:
     if entity == "lab_test":
         key = _LAB_PREFIX_RE.sub("", " ".join(key.replace("*", "").split()))
         key = key.removesuffix(" reflex")
+        # "U-" marks a urine sample: same key as sample_type == "urine".
+        if _URINE_PREFIX_RE.match(key):
+            key = _URINE_PREFIX_RE.sub("", key).removesuffix(" (urine)") + " (urine)"
     return key
 
 

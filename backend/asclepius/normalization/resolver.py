@@ -46,6 +46,18 @@ FUZZY_THRESHOLD = 85
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
+_LAB_PREFIX_RE = re.compile(r"^(s|sg|u)\s*-\s*")
+
+
+def _alias_key(entity: str, text: str) -> str:
+    """Comparison key for exact alias matching."""
+    key = (text or "").strip().lower()
+    if entity == "lab_test":
+        key = _LAB_PREFIX_RE.sub("", " ".join(key.replace("*", "").split()))
+        key = key.removesuffix(" reflex")
+    return key
+
+
 def _slugify(text: str) -> str:
     """Produce a stable lowercase kebab-case slug usable as canonical_code fallback."""
     if not text:
@@ -118,12 +130,12 @@ class AliasCache:
         tables = _ENTITIES[entity]
         lowered = await load_aliases_flat(db, tables.aliases, tables.alias_fk)
         self._by_entity[entity] = lowered
-        self._exact_by_entity[entity] = dict(lowered)  # last wins on dup; fine
+        self._exact_by_entity[entity] = {
+            _alias_key(entity, a): i for a, i in lowered
+        }  # last wins on dup; fine
 
     def exact(self, entity: str, text: str) -> int | None:
-        return self._exact_by_entity.get(entity, {}).get(
-            (text or "").strip().lower(),
-        )
+        return self._exact_by_entity.get(entity, {}).get(_alias_key(entity, text))
 
     def all_aliases(self, entity: str) -> list[tuple[str, int]]:
         return self._by_entity.get(entity, [])
@@ -132,7 +144,7 @@ class AliasCache:
         key = (alias or "").strip().lower()
         if not key:
             return
-        self._exact_by_entity.setdefault(entity, {})[key] = norm_id
+        self._exact_by_entity.setdefault(entity, {})[_alias_key(entity, alias)] = norm_id
         self._by_entity.setdefault(entity, []).append((key, norm_id))
 
 
@@ -172,7 +184,9 @@ async def _resolve_one(
         return hit
 
     # 2. Fuzzy match via rapidfuzz.
-    aliases = cache.all_aliases(entity)
+    # Never for lab tests: ALT/AST or HDL/LDL are a letter apart, and merging
+    # two analytes puts wrong values on a patient's trend chart.
+    aliases = cache.all_aliases(entity) if entity != "lab_test" else []
     if aliases:
         try:
             from rapidfuzz import process, fuzz
@@ -342,6 +356,8 @@ async def resolve_extraction(
         original = lab.get("test_name_original") or lab.get("test_name") or ""
         if not original:
             continue
+        if lab.get("sample_type") == "urine":
+            original = f"{original} (urine)"
         norm_id = await resolve_lab_test(db, cache, original)
         if norm_id is not None:
             lab["norm_lab_test_id"] = norm_id

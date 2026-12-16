@@ -581,3 +581,32 @@ def test_parse_json_flags_truncation_suspected_near_token_cap():
     assert result["error"] == "Failed to parse extraction"
     assert result.get("_truncation_suspected") is True
     assert result.get("_response_length") == 200
+
+
+@pytest.mark.parametrize(
+    "base_url,field,absent",
+    [
+        ("https://api.openai.com/v1", "max_completion_tokens", "max_tokens"),
+        ("http://oai/v1", "max_tokens", "max_completion_tokens"),
+    ],
+)
+async def test_openai_token_limit_field(monkeypatch, base_url, field, absent):
+    """api.openai.com rejects max_tokens on newer models; compatible servers keep it."""
+    import httpx
+
+    bodies = []
+
+    async def fake_post(self, url, *, headers=None, json=None):
+        bodies.append(json)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "ok"}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    provider = OpenAIProvider(api_key="k", model="gpt", base_url=base_url, timeout=5)
+    await provider.chat([], "sys")
+    await provider._raw_generate("p", force_json=False, timeout=5, max_output_tokens=7)
+    assert len(bodies) == 2
+    assert all(field in b and absent not in b for b in bodies)

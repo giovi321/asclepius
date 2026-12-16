@@ -25,6 +25,9 @@ class OpenAIProvider(LLMProvider):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._token_limit_field = (
+            "max_completion_tokens" if self.base_url == "https://api.openai.com/v1" else "max_tokens"
+        )
         # Retry policy (overridden by the factory from the credential).
         # ``_retry_max=2`` -> 3 total attempts, matching the previous
         # module-level ``MAX_RETRIES == 3``.
@@ -44,7 +47,7 @@ class OpenAIProvider(LLMProvider):
         extraction_cap, _ = get_output_token_caps()
         timeout = httpx.Timeout(connect=10.0, read=float(self.timeout), write=10.0, pool=10.0)
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
-        body: dict = {"model": self.model, "messages": all_messages, "max_tokens": extraction_cap}
+        body: dict = {"model": self.model, "messages": all_messages, self._token_limit_field: extraction_cap}
         if json_schema is not None:
             # OpenAI's structured-outputs mode (gpt-4o-2024-08-06+ and
             # vLLM/llama.cpp servers that implement it) — guarantees the
@@ -81,7 +84,7 @@ class OpenAIProvider(LLMProvider):
         payload: dict = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": int(max_output_tokens),
+            self._token_limit_field: int(max_output_tokens),
         }
         if force_json:
             payload["response_format"] = {"type": "json_object"}

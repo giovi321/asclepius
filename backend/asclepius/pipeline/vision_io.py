@@ -240,6 +240,7 @@ async def call_vision(
 
     if provider_type == "openai":
         url = (base_url or "https://api.openai.com/v1").rstrip("/")
+        token_limit_field = "max_completion_tokens" if url == "https://api.openai.com/v1" else "max_tokens"
         timeout = httpx.Timeout(connect=10.0, read=read_timeout, write=10.0, pool=10.0)
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -260,7 +261,7 @@ async def call_vision(
                             ],
                         }
                     ],
-                    "max_tokens": max_tokens,
+                    token_limit_field: max_tokens,
                 },
             )
             resp.raise_for_status()

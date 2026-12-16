@@ -1,3 +1,5 @@
+import { getFormatLocale } from "@/lib/locale";
+
 /**
  * Shared date/time helpers for backend timestamps.
  *
@@ -25,7 +27,7 @@ export function parseBackendTs(ts: string | null | undefined): number | null {
 
 /**
  * Format a backend timestamp as a localized absolute date+time using the
- * runtime's default locale formatting (``Date.prototype.toLocaleString()``).
+ * interface language's locale (the runtime default where none is set).
  * Returns the raw input back when it can't be parsed, and ``""`` for empty
  * input. This matches the majority inline copies (``formatLocal`` /
  * ``formatAbsolute``).
@@ -34,7 +36,7 @@ export function formatDateTime(ts: string | null | undefined): string {
   if (!ts) return "";
   const ms = parseBackendTs(ts);
   if (ms == null) return ts;
-  return new Date(ms).toLocaleString();
+  return new Date(ms).toLocaleString(getFormatLocale());
 }
 
 /**

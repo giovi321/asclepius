@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Shield,
@@ -15,6 +16,7 @@ import DocumentAnalysisTab from "@/components/settings/DocumentAnalysisTab";
 import PipelineTab from "@/components/settings/PipelineTab";
 import AccessTab from "@/components/settings/AccessTab";
 import LanguageTab from "@/components/settings/LanguageTab";
+import LanguageSelect from "@/components/layout/LanguageSelect";
 import BackupTab from "@/components/settings/BackupTab";
 import LogsTab from "@/components/settings/LogsTab";
 import SmtpTab from "@/components/settings/SmtpTab";
@@ -37,7 +39,7 @@ const TABS = [
   },
   { key: "pipeline", label: "Pipeline", icon: Workflow, adminOnly: true },
   { key: "columns", label: "Table columns", icon: Columns3, adminOnly: false },
-  { key: "language", label: "Language", icon: Languages, adminOnly: true },
+  { key: "language", label: "Language", icon: Languages, adminOnly: false },
   { key: "access", label: "Access & Identity", icon: Shield, adminOnly: true },
   { key: "email", label: "Email", icon: Mail, adminOnly: true },
   { key: "backup", label: "Backup", icon: Download, adminOnly: true },
@@ -62,6 +64,22 @@ const LEGACY_TOP_REWRITES: Record<string, string> = {
   sessions: "access/sessions",
 };
 
+/** The interface language is per browser, so every user gets it; the
+ *  doctor-share translation settings below stay admin-only. */
+function LanguagePane() {
+  const { t } = useTranslation();
+  const { user } = useAuth();
+  return (
+    <div className="space-y-4">
+      <div className="space-y-2 rounded-md border p-4">
+        <span className="text-sm font-medium">{t("language.label")}</span>
+        <LanguageSelect className="block max-w-xs" />
+      </div>
+      {user?.role === "admin" && <LanguageTab />}
+    </div>
+  );
+}
+
 /** One settings pane, shared between the desktop TabsContent rendering and
  *  the mobile drill-in rendering so the two stay in sync. */
 function TabPane({ tab }: { tab: TabKey }) {
@@ -73,7 +91,7 @@ function TabPane({ tab }: { tab: TabKey }) {
     case "columns":
       return <ViewColumnsTab />;
     case "language":
-      return <LanguageTab />;
+      return <LanguagePane />;
     case "access":
       return <AccessTab />;
     case "email":

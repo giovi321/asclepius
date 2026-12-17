@@ -15,4 +15,8 @@ export const it: Translations = {
   "nav.settings": "Impostazioni",
   "nav.files": "File",
   "language.label": "Lingua dell'interfaccia",
+  "language.labNamesAsPrinted":
+    "Mostra i nomi degli esami come scritti sul referto",
+  "language.labNamesAsPrintedHint":
+    "Elenchi e tabelle mostrano il nome scritto sul referto; il nome canonico compare al passaggio del mouse. I grafici mantengono il nome canonico. Salvato solo in questo browser.",
 };

@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user (the doctor-share translation settings in that tab stay admin-only).
   Navigation and page titles are translated to Italian; other screens follow
   in separate changes.
+- Display option "Show lab test names as printed on the report" in
+  Settings → Language (off by default, stored per browser). When on, lab
+  result lists and tables show the printed name (canonical name on hover or in
+  a second line); trend charts keep the canonical series name and list the
+  printed names in the tooltip. Independently of the option, the chart series
+  picker also matches printed names.
 
 ### Security
 

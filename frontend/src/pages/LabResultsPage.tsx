@@ -17,6 +17,7 @@ import OgttCurveChart from "@/components/lab-results/OgttCurveChart";
 import EmptyState from "@/components/ui/EmptyState";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { looksLikeOgtt } from "@/lib/ogtt";
+import { labName, useLabNamesAsPrinted } from "@/lib/labNames";
 import type { LabRow } from "@/pages/lab-results/types";
 import { useLabResults } from "@/pages/lab-results/useLabResults";
 import { TrendChartPanel } from "@/pages/lab-results/TrendChartPanel";
@@ -26,6 +27,7 @@ import { RowsTable } from "@/pages/lab-results/RowsTable";
 export default function LabResultsPage() {
   const { selectedPatient } = usePatient();
   const confirm = useConfirm();
+  const [asPrinted] = useLabNamesAsPrinted();
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [groupByDate, setGroupByDate] = useState(true);
@@ -132,7 +134,7 @@ export default function LabResultsPage() {
   const deleteRow = async (row: LabRow) => {
     const ok = await confirm({
       title: "Delete this lab result?",
-      description: `${row.test_name_canonical || row.test_name_original}${row.value != null ? ` = ${row.value}${row.unit ? " " + row.unit : ""}` : ""} on ${row.test_date || "unknown date"} will be removed. The source document is untouched.`,
+      description: `${labName(row, asPrinted).label}${row.value != null ? ` = ${row.value}${row.unit ? " " + row.unit : ""}` : ""} on ${row.test_date || "unknown date"} will be removed. The source document is untouched.`,
       variant: "destructive",
     });
     if (!ok) return;

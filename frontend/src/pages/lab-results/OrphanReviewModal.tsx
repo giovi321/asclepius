@@ -2,6 +2,7 @@ import { Trash2 } from "lucide-react";
 import Sheet from "@/components/ui/Sheet";
 import Button from "@/components/ui/Button";
 import type { LabRow } from "./types";
+import { labName, useLabNamesAsPrinted } from "@/lib/labNames";
 
 interface OrphanReviewModalProps {
   open: boolean;
@@ -20,6 +21,7 @@ export function OrphanReviewModal({
   deleteOrphan,
   deleteAllOrphans,
 }: OrphanReviewModalProps) {
+  const [asPrinted] = useLabNamesAsPrinted();
   return (
     <Sheet
       open={open}
@@ -40,8 +42,11 @@ export function OrphanReviewModal({
             className="flex items-center gap-3 px-3 py-2 text-sm"
           >
             <div className="flex-1 min-w-0">
-              <div className="font-medium truncate">
-                {o.test_name_canonical || o.test_name_original}
+              <div
+                className="font-medium truncate"
+                title={asPrinted ? labName(o, true).other : undefined}
+              >
+                {labName(o, asPrinted).label}
               </div>
               <div className="text-xs text-muted-foreground">
                 {o.test_date || "no date"}

@@ -9,6 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useLabNamesAsPrinted } from "@/lib/labNames";
 
 // Tailwind "primary" / "accent" equivalents in HSL-ish hex so recharts can
 // draw them directly. Rotated per series.
@@ -49,6 +50,7 @@ interface Props {
  * bands).
  */
 export default function LabTrendChart({ rows, selectedCodes }: Props) {
+  const [asPrinted] = useLabNamesAsPrinted();
   if (selectedCodes.length === 0) return null;
 
   // Filter to the selected codes + rows with a numeric value + a date.
@@ -92,6 +94,23 @@ export default function LabTrendChart({ rows, selectedCodes }: Props) {
     if (r.canonical_code && !labelByCode[r.canonical_code]) {
       labelByCode[r.canonical_code] =
         r.test_name_canonical || r.canonical_code || r.test_name_original || "";
+    }
+  }
+
+  // With the option on, the tooltip also lists the names printed on the
+  // reports behind each point; the series keeps the canonical name because it
+  // groups results from different labs.
+  const printedByPoint = new Map<string, Set<string>>();
+  if (asPrinted) {
+    for (const r of usable) {
+      if (
+        !r.test_name_original ||
+        r.test_name_original === r.test_name_canonical
+      )
+        continue;
+      const k = `${r.test_date}|${r.canonical_code}`;
+      if (!printedByPoint.has(k)) printedByPoint.set(k, new Set());
+      printedByPoint.get(k)!.add(r.test_name_original);
     }
   }
 
@@ -148,6 +167,16 @@ export default function LabTrendChart({ rows, selectedCodes }: Props) {
             />
             <YAxis stroke="currentColor" tick={{ fontSize: 11 }} />
             <Tooltip
+              formatter={(value, name, item) => {
+                const printed = printedByPoint.get(
+                  `${item.payload.date}|${item.dataKey}`,
+                );
+                const shown = printed && [...printed].join(", ");
+                return [
+                  value,
+                  shown && shown !== name ? `${name} (${shown})` : name,
+                ];
+              }}
               contentStyle={{
                 backgroundColor: "hsl(var(--background))",
                 border: "1px solid hsl(var(--border))",

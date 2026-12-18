@@ -14,4 +14,7 @@ export const en = {
   "nav.settings": "Settings",
   "nav.files": "Files",
   "language.label": "Interface language",
+  "language.labNamesAsPrinted": "Show lab test names as printed on the report",
+  "language.labNamesAsPrintedHint":
+    "Lists and tables show the name written on the report; the canonical name appears on hover. Charts keep the canonical name. Stored in this browser only.",
 } as const;

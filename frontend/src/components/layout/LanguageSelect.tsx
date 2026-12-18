@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { LANGUAGES, setLanguage, type Language } from "@/i18n";
 import { cn } from "@/lib/utils";
 
-/** Per-browser interface language picker, shown next to the theme toggle. */
+/** Per-browser interface language picker, shown in Settings > Language. */
 export default function LanguageSelect({ className }: { className?: string }) {
   const { t, i18n } = useTranslation();
   return (

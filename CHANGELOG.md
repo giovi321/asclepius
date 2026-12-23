@@ -7,7 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
+Security release. It fixes the findings of the December 2026 security audit,
+moves the doctor-share container onto its own data and key, and starts the
+localization of the web interface. The major version is for the upgrade: an
+existing install does not start on the new compose file until the steps below
+are done.
+
+### Upgrading from 1.x
+
+1. Back up the data directory (database and `settings.yaml`). Migrations run
+   at startup and are forward-only; going back to 1.x means restoring this
+   copy.
+2. Generate a new `SHARE_SECRET_KEY` and add it to `.env`. It must differ
+   from `SECRET_KEY`. Production also refuses secret keys copied from
+   `.env.example`.
+3. Create `./share-export` and `./share-state` next to `./data` and
+   `chown 1000:1000` both (your `PUID:PGID` if you changed them).
+4. Set `ASCLEPIUS_HOST_IP` in `.env` if anything outside the Docker host
+   connects to the published ports, including a reverse proxy on another
+   machine. The ports are now published on `127.0.0.1` by default; before,
+   they were open on every interface.
+5. Set `ASCLEPIUS_TRUSTED_PROXY_COUNT` if the number of reverse proxies in
+   front of the app is not 1.
+6. Take the new `docker-compose.yml` and run `docker compose up -d --build`.
+
+Live doctor-share sessions and pending access codes are revoked once; doctors
+request a new code. Share links keep working. Details are in "Upgrading to
+the isolated share container" in the doctor shares guide.
+
 ### Added
+
+- Animated indicators for AI work (chat replies, suggestions, auto-merge,
+  share translation and running pipeline stages).
+- The Email tab in Settings edits the doctor-share lock threshold and
+  duration, the revoke ceiling and the largest translatable region.
 
 - Infrastructure for localizing the web interface (i18next / react-i18next):
   typed keys with English as the source of truth, per-key fallback to English,
@@ -36,11 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   container refuses to start if it is handed `SECRET_KEY`, and has no core
   database at all. Its HTTP errors reach the admin audit log as
   `http.error` with resource type `share-http`, share tokens redacted; the
-  ingestion cursors live in the core database. Upgrade: snapshot
-  the DB, set `SHARE_SECRET_KEY`, create and `chown 1000:1000`
-  `./share-export` and `./share-state`, take the new compose file. Pending
-  manual share codes are burned and must be requested again. See
-  "Upgrading to the isolated share container" in the doctor shares guide.
+  ingestion cursors live in the core database.
 - The share container's translate worker no longer runs the idle inbox
   sweep. Before, it walked the inbox every ~30 s, queried the database for
   DICOM duplicates and tried to delete files (which the read-only vault
@@ -55,8 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     uses PKCE (S256) and a nonce checked against the ID token (issuer,
     audience, expiry). Users are bound to the IdP's `(iss, sub)`; an existing
     unbound account is adopted once by username, after which another SSO
-    identity claiming that username is refused. Migration adds
-    `users.oidc_issuer` / `users.oidc_sub`.
+    identity claiming that username is refused. With `oidc.sync_roles` on, an
+    identity in an admin role can re-link its account after the IdP user was
+    recreated. Migration adds `users.oidc_issuer` / `users.oidc_sub`.
   - Client IP for login rate limiting and audit rows is the
     `X-Forwarded-For` entry `ASCLEPIUS_TRUSTED_PROXY_COUNT` (default 1) hops
     from the right, so forged left-hand entries no longer reset the limiter.
@@ -131,10 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     a hash of the cookie. Upgrading revokes live doctor sessions and pending
     codes once; doctors request a new code.
   - The `asclepius-share` compose service runs as `PUID:PGID` with
-    `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem, a
-    read-only vault (except `region_translations/`) and a read-only
-    `settings.yaml`. Before upgrading: `chown -R 1000:1000` the data and vault
-    dirs and `mkdir -p <vault>/region_translations`.
+    `cap_drop: ALL`, `no-new-privileges` and a read-only root filesystem.
 
 ### Changed
 
@@ -175,14 +204,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ended without first collecting 401s.
 
 - The published port's host interface is now configurable with
-  `ASCLEPIUS_HOST_IP`, defaulting to `0.0.0.0`. Deployments that bind the
+  `ASCLEPIUS_HOST_IP`, defaulting to `127.0.0.1`. Deployments that bind the
   containers to one interface no longer need a local edit to
   `docker-compose.yml`, which silently conflicts with any upstream change to
   that file and can be lost on a `git pull`. Set it in `.env` instead, e.g.
-  `ASCLEPIUS_HOST_IP=10.0.0.5`. Note the default is IPv4-only, where an unset
-  host interface previously also covered IPv6.
+  `ASCLEPIUS_HOST_IP=10.0.0.5`. Before, the ports were published on every
+  interface, IPv4 and IPv6.
+
+- Dependency updates, including major versions of the Anthropic SDK (2.x),
+  PyMuPDF (2.x), Pillow (13), RapidFuzz (4) and watchdog (7). The docs site
+  overrides `css-select` and `domutils`, because `svgo` still pins versions
+  with open advisories. Known open advisory: Pillow GHSA-rr9w-vmjp-9cg9 has no
+  patched release yet; Asclepius does not use the affected `ImageMath` module.
 
 ### Fixed
+
+- Lab test names are matched exactly after light normalization, no longer by
+  similarity. The old matching could file different analytes together
+  (ALT/AST, HDL/LDL) and put wrong values on trend charts. Urine tests (`U-`
+  prefix) stay separate from blood tests. New spellings now create their own
+  test; join them with Auto-merge on the normalization page. Results that
+  1.x already filed under the wrong test are not corrected by the upgrade, so
+  check the trend charts of similarly named tests.
+
+- Earlier results attached to a lab report for comparison are no longer
+  extracted as results of the current report.
+
+- Section summaries and `*_en` fields follow the configured canonical output
+  language instead of always being in English.
+
+- Password managers no longer overwrite saved OIDC and provider credentials
+  on the settings pages.
+
+- Requests to api.openai.com send `max_completion_tokens`, which newer OpenAI
+  models require. OpenAI-compatible servers still get `max_tokens`.
+
+- Two containers starting at the same time on one database no longer fail
+  when both add the same new column.
 
 - Glucose tolerance curve points ("curva oraria dopo 30'", "T+60") resolve
   to one lab test again. Exact name matching gave each time point its own

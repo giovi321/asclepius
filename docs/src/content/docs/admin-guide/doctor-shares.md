@@ -300,7 +300,7 @@ Installs from before the export and state directories move to the new layout onc
 2. Generate `SHARE_SECRET_KEY` and add it to `.env`. Generate a new value; do not reuse `SECRET_KEY`.
 3. Create `./share-export` and `./share-state` next to `./data` and `chown 1000:1000` both (match `PUID:PGID` if you changed them).
 4. Take the new `docker-compose.yml` and image, then start both services. Core creates the state schema, builds the first export and writes `share-settings.yaml`; the share container answers every link as invalid until that first export exists, which takes a few seconds.
-5. Pending manual codes are burned: they were keyed with `SECRET_KEY`, so they no longer verify and the admin panel shows no active code. Doctors request a new code. Live share sessions continue.
+5. Pending manual codes are burned: they were keyed with `SECRET_KEY`, so they no longer verify and the admin panel shows no active code. Doctors request a new code. Coming from 1.x, live share sessions are revoked once as well.
 6. Check the share container: `docker exec asclepius-share ls /data` lists only `share-export` and `share-state`, and its environment has no `ASCLEPIUS_SECRET_KEY`.
 
 Rollback: let core run one last ingestion so the doctors' recent audit rows and region translations are copied into the core database, stop both services, then start the previous compose file and image. The core database never lost data, so no schema rollback is needed. Rows the share container wrote after that last ingestion are lost.

@@ -15,9 +15,15 @@ import {
   KIND_BADGE_CLASSES,
   PROVIDER_BADGE_CLASSES,
 } from "@/lib/statusTokens";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/Popover";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/Popover";
 import Sheet from "@/components/ui/Sheet";
 
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 type ChipSpec = {
   key: string;
   icon: LucideIcon;
@@ -33,11 +39,21 @@ type ChipSpec = {
 };
 
 const KIND_LABELS: Record<string, string> = {
-  reprocess: "Reprocess",
-  translate: "Translate",
-  translate_region: "Region translate",
-  ai_edit: "AI edit",
-  upload: "Upload",
+  get reprocess() {
+    return i18n.t("pipeline.reprocess");
+  },
+  get translate() {
+    return i18n.t("pipeline.translate");
+  },
+  get translate_region() {
+    return i18n.t("pipeline.regionTranslate");
+  },
+  get ai_edit() {
+    return i18n.t("pipeline.aiEdit");
+  },
+  get upload() {
+    return i18n.t("pipeline.upload");
+  },
 };
 
 /** Build the chip list from the live pipeline snapshot. Shared by the
@@ -60,10 +76,12 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
     const pageCurrent = job?.page_current ?? status.processing_page_current;
     const pageTotal = job?.page_total ?? status.processing_pages;
     const pageInfo =
-      pageTotal && pageCurrent ? `Page ${pageCurrent} of ${pageTotal}` : "";
+      pageTotal && pageCurrent
+        ? i18n.t("metricsStrip.pageOf", { pageCurrent, pageTotal })
+        : "";
     const stagesInfo =
       (job?.stages_planned || []).length > 0
-        ? `Stages: ${job!.stages_planned.map((s) => (job!.stages_done.includes(s) ? `✓ ${s.replace(/_/g, " ")}` : s.replace(/_/g, " "))).join(" → ")}`
+        ? `${i18n.t("metricsStrip.stages")}: ${job!.stages_planned.map((s) => (job!.stages_done.includes(s) ? `✓ ${s.replace(/_/g, " ")}` : s.replace(/_/g, " "))).join(" → ")}`
         : "";
     chips.push({
       key: "pipeline-doc",
@@ -97,7 +115,11 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
         : q.display_name || q.model || "";
     const shortName = q.credential_name || q.credential_id;
     const kindLabel =
-      q.kind === "vision" ? "Vision-LLM" : q.kind === "ocr" ? "OCR" : "LLM";
+      q.kind === "vision"
+        ? i18n.t("pipeline.visionLlm")
+        : q.kind === "ocr"
+          ? "OCR"
+          : "LLM";
     const icon =
       q.kind === "vision" ? Eye : q.kind === "ocr" ? ScanText : Brain;
     // The semaphore in backend/asclepius/llm/gate.py is per-credential, not
@@ -131,20 +153,26 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
     let label: string;
     let cardSubtitle: string | undefined;
     if (queue > 0) {
-      label = `Pipeline: ${queue} queued`;
-      cardSubtitle = last ? `Last: ${last}` : undefined;
+      label = i18n.t("metricsStrip.pipelineQueued", { count: queue });
+      cardSubtitle = last
+        ? i18n.t("metricsStrip.last", { value: last })
+        : undefined;
     } else if (status.watcher_active === false) {
-      label = "Pipeline: stopped";
+      label = i18n.t("metricsStrip.pipelineStopped");
     } else {
       label =
-        total > 0 ? `Pipeline: idle (${total} processed)` : "Pipeline: idle";
-      cardSubtitle = last ? `Last: ${last}` : undefined;
+        total > 0
+          ? i18n.t("metricsStrip.pipelineIdleProcessed", { total })
+          : i18n.t("metricsStrip.pipelineIdle");
+      cardSubtitle = last
+        ? i18n.t("metricsStrip.last", { value: last })
+        : undefined;
     }
     chips.push({
       key: "pipeline-idle",
       icon: Activity,
       label,
-      cardTitle: "Pipeline status",
+      cardTitle: i18n.t("metricsStrip.pipelineStatus"),
       cardSubtitle,
       colorClass: "bg-muted text-muted-foreground border-border",
     });
@@ -155,6 +183,8 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
 
 /** Detail card body shared by the desktop popover and the mobile sheet. */
 function ChipDetailCard({ spec }: { spec: ChipSpec }) {
+  const { t } = useTranslation();
+
   return (
     <div>
       <div className="border-b px-3 py-2">
@@ -171,9 +201,9 @@ function ChipDetailCard({ spec }: { spec: ChipSpec }) {
         <div className="grid grid-cols-3 divide-x text-center">
           {(
             [
-              ["Running", spec.running ?? 0],
-              ["Waiting", spec.waiting ?? 0],
-              ["Cap", spec.cap],
+              [t("metricsStrip.running"), spec.running ?? 0],
+              [t("metricsStrip.waiting"), spec.waiting ?? 0],
+              [t("metricsStrip.cap"), spec.cap],
             ] as const
           ).map(([label, value]) => (
             <div key={label} className="px-3 py-2">
@@ -197,6 +227,7 @@ function ChipDetailCard({ spec }: { spec: ChipSpec }) {
  * screens and for keyboard users.
  */
 export default function MetricsStrip() {
+  useTranslation(); // re-render the chips when the language changes
   const { status } = usePipelineStatus();
   if (!status) return null;
   const chips = buildChips(status);
@@ -233,6 +264,8 @@ export default function MetricsStrip() {
  * pipeline is working — that opens a bottom sheet listing every queue.
  */
 export function PipelineChip() {
+  const { t } = useTranslation();
+
   const { status } = usePipelineStatus();
   const [open, setOpen] = useState(false);
   if (!status) return null;
@@ -250,7 +283,7 @@ export function PipelineChip() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        aria-label="Pipeline activity"
+        aria-label={t("metricsStrip.pipelineActivity")}
         className={cn(
           "flex h-9 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors coarse:h-10",
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -265,8 +298,8 @@ export function PipelineChip() {
       <Sheet
         open={open}
         onOpenChange={setOpen}
-        title="Pipeline activity"
-        description={busy ? "Working" : "Idle"}
+        title={t("metricsStrip.pipelineActivity")}
+        description={busy ? t("metricsStrip.working") : t("metricsStrip.idle")}
       >
         <div className="space-y-3">
           {chips.map((spec) => (

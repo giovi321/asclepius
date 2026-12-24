@@ -12,10 +12,14 @@ import {
   XCircle,
 } from "lucide-react";
 import type { PipelineStatus } from "@/types";
-import { formatDocType, getBestDate, getStatusClasses } from "@/lib/utils";
+import { formatDocType, formatStatus } from "@/lib/labels";
+import { getBestDate, getStatusClasses } from "@/lib/utils";
 import PipelineProgress from "@/components/pipeline/PipelineProgress";
 
+import { useTranslation } from "react-i18next";
 export default function DashboardPage() {
+  const { t } = useTranslation();
+
   const { selectedPatient } = usePatient();
   const [documents, setDocuments] = useState<any[]>([]);
   const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
@@ -76,45 +80,45 @@ export default function DashboardPage() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <StatCard
           icon={FileText}
-          label="Total Documents"
+          label={t("dashboardPage.totalDocuments")}
           value={stats.total}
           href="/documents"
         />
         <StatCard
           icon={Clock}
-          label="Pending"
+          label={t("dashboardPage.pending")}
           value={stats.pending}
           href="/documents?status=pending,processing"
         />
         <StatCard
           icon={AlertTriangle}
-          label="Needs Review"
+          label={t("dashboardPage.needsReview")}
           value={stats.needs_review}
           href="/documents?status=needs_review"
           color={stats.needs_review > 0 ? "amber" : undefined}
         />
         <StatCard
           icon={XCircle}
-          label="Failed"
+          label={t("dashboardPage.failed")}
           value={stats.failed}
           href="/documents?status=failed"
           color={stats.failed > 0 ? "red" : undefined}
         />
         <StatCard
           icon={AlertCircle}
-          label="Unclassified"
+          label={t("dashboardPage.unclassified")}
           value={stats.unclassified}
           href="/unclassified"
         />
         <StatCard
           icon={Activity}
-          label="Pipeline"
+          label={t("dashboardPage.pipeline")}
           value={
             pipeline?.watcher_active
               ? pipeline?.processing
-                ? "Active"
-                : "Idle"
-              : "Stopped"
+                ? t("dashboardPage.active")
+                : t("metricsStrip.idle")
+              : t("dashboardPage.stopped")
           }
           href="/settings"
           color={pipeline?.watcher_active ? undefined : "red"}
@@ -126,7 +130,7 @@ export default function DashboardPage() {
       {pipeline && pipeline.recent_errors?.length > 0 && (
         <div className="rounded-lg border p-4">
           <p className="text-xs font-medium text-muted-foreground mb-1">
-            Recent errors
+            {t("dashboardPage.recentErrors")}
           </p>
           <div className="space-y-1">
             {pipeline.recent_errors.slice(-3).map((err: any, i: number) => (
@@ -141,18 +145,18 @@ export default function DashboardPage() {
       {/* Recent documents */}
       <div className="rounded-lg border">
         <div className="flex items-center justify-between border-b p-4">
-          <h2 className="font-medium">Recent Documents</h2>
+          <h2 className="font-medium">{t("dashboardPage.recentDocuments")}</h2>
           <Link
             to="/documents"
             className="text-sm text-primary hover:underline"
           >
-            View all
+            {t("dashboardPage.viewAll")}
           </Link>
         </div>
         <div className="divide-y">
           {documents.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">
-              No documents yet. Drop files into the inbox to get started.
+              {t("dashboardPage.noDocumentsYetDropFiles")}
             </p>
           ) : (
             documents.map((doc) => (
@@ -167,18 +171,18 @@ export default function DashboardPage() {
                   </p>
                   <p className="hidden truncate text-xs text-muted-foreground sm:block">
                     {formatDocType(doc.doc_type)} | {getBestDate(doc) || "—"} |{" "}
-                    {doc.patient_name || "Unclassified"}
+                    {doc.patient_name || t("nav.unclassified")}
                   </p>
                 </div>
                 <div className="flex min-w-0 items-center justify-between gap-2 sm:shrink-0 sm:justify-end">
                   <p className="min-w-0 truncate text-xs text-muted-foreground sm:hidden">
                     {formatDocType(doc.doc_type)} | {getBestDate(doc) || "—"} |{" "}
-                    {doc.patient_name || "Unclassified"}
+                    {doc.patient_name || t("nav.unclassified")}
                   </p>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${getStatusClasses(doc.status)}`}
                   >
-                    {doc.status}
+                    {formatStatus(doc.status)}
                   </span>
                 </div>
               </Link>

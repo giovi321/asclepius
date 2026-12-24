@@ -1,4 +1,7 @@
 import type { ParseKeys } from "i18next";
+
+/** Only navigation keys: keeps ``t(label)`` cheap to type-check. */
+type NavKey = Extract<ParseKeys, `nav.${string}`>;
 import {
   AlertCircle,
   Clock,
@@ -18,7 +21,7 @@ import {
 
 export interface NavItem {
   path: string;
-  label: ParseKeys;
+  label: NavKey;
   icon: LucideIcon;
 }
 
@@ -46,7 +49,7 @@ export const SECONDARY_NAV_ITEMS: NavItem[] = [
 
 // Titles for every top-level route, including the ones that were moved
 // out of the main nav but still exist as pages (Settings, Files).
-const PAGE_TITLES: Record<string, ParseKeys> = {
+const PAGE_TITLES: Record<string, NavKey> = {
   "/": "nav.dashboard",
   "/patients": "nav.patients",
   "/documents": "nav.documents",
@@ -62,7 +65,7 @@ const PAGE_TITLES: Record<string, ParseKeys> = {
   "/files": "nav.files",
 };
 
-export function pageTitleFor(pathname: string): ParseKeys | null {
+export function pageTitleFor(pathname: string): NavKey | null {
   if (pathname === "/") return PAGE_TITLES["/"];
   // Longest-prefix match so /settings/analysis/providers still reads
   // "Settings" rather than falling through.

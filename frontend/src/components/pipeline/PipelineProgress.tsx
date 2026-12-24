@@ -31,6 +31,8 @@ import {
 } from "@/lib/pipelineStages";
 import { AiOrb } from "@/components/ui/AiOrb";
 
+import { useTranslation } from "react-i18next";
+import i18n from "@/i18n";
 function kindBadge(kind: PipelineJobKind | null): {
   label: string;
   pill: string;
@@ -39,7 +41,7 @@ function kindBadge(kind: PipelineJobKind | null): {
 } {
   if (kind === "reprocess") {
     return {
-      label: "Reprocess",
+      label: i18n.t("pipeline.reprocess"),
       pill: kindBadgeClasses(kind),
       ring: "ring-cat-violet/30",
       glow: "from-cat-violet/10 via-cat-violet/5 to-transparent",
@@ -47,7 +49,7 @@ function kindBadge(kind: PipelineJobKind | null): {
   }
   if (kind === "translate") {
     return {
-      label: "Translate",
+      label: i18n.t("pipeline.translate"),
       pill: kindBadgeClasses(kind),
       ring: "ring-cat-teal/30",
       glow: "from-cat-teal/10 via-cat-teal/5 to-transparent",
@@ -55,14 +57,14 @@ function kindBadge(kind: PipelineJobKind | null): {
   }
   if (kind === "ai_edit") {
     return {
-      label: "AI edit",
+      label: i18n.t("pipeline.aiEdit"),
       pill: kindBadgeClasses(kind),
       ring: "ring-warning/30",
       glow: "from-warning/10 via-warning/5 to-transparent",
     };
   }
   return {
-    label: "Upload",
+    label: i18n.t("pipeline.upload"),
     pill: kindBadgeClasses("upload"),
     ring: "ring-info/30",
     glow: "from-info/10 via-info/5 to-transparent",
@@ -110,6 +112,8 @@ export default function PipelineProgress({ status }: Props) {
 }
 
 function IdleCard({ status }: { status: PipelineStatus }) {
+  const { t } = useTranslation();
+
   const stopped = status.watcher_active === false;
   const Icon = stopped ? AlertCircle : Activity;
   return (
@@ -127,16 +131,20 @@ function IdleCard({ status }: { status: PipelineStatus }) {
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium">
-            {stopped ? "Pipeline stopped" : "Pipeline idle"}
+            {stopped
+              ? t("pipelineProgress.pipelineStopped")
+              : t("pipelineProgress.pipelineIdle")}
           </p>
           <p className="text-xs text-muted-foreground truncate">
             {status.last_processed
-              ? `Last processed: ${status.last_processed}`
-              : "No documents in flight"}
+              ? t("pipelineProgress.lastProcessed", {
+                  name: status.last_processed,
+                })
+              : t("pipelineProgress.noDocumentsInFlight")}
           </p>
           <p className="text-xs text-muted-foreground sm:hidden">
             <span className="tabular-nums">{status.total_processed}</span>{" "}
-            processed
+            {t("pipelineProgress.processedLower")}
             <span className="mx-1 opacity-30">|</span>
             <span
               className={
@@ -147,14 +155,17 @@ function IdleCard({ status }: { status: PipelineStatus }) {
             >
               {status.total_errors}
             </span>{" "}
-            errors
+            {t("pipelineProgress.errorsLower")}
           </p>
         </div>
         <div className="hidden sm:flex items-center gap-3 text-xs text-muted-foreground">
-          <Stat label="Processed" value={status.total_processed} />
+          <Stat
+            label={t("pipelineProgress.processed")}
+            value={status.total_processed}
+          />
           <span className="opacity-30">|</span>
           <Stat
-            label="Errors"
+            label={t("pipelineProgress.errors")}
             value={status.total_errors}
             tone={status.total_errors > 0 ? "red" : undefined}
           />
@@ -194,6 +205,8 @@ function RunningCard({
   job: NonNullable<PipelineStatus["current_job"]>;
   status: PipelineStatus;
 }) {
+  const { t } = useTranslation();
+
   const badge = kindBadge(job.kind);
   const planned = job.stages_planned ?? [];
   const flow = flowBadge(planned);
@@ -244,7 +257,7 @@ function RunningCard({
               {flow && (
                 <span
                   className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${flow.pill}`}
-                  title={`Flow: ${flow.label}`}
+                  title={t("pipelineProgress.flow", { label: flow.label })}
                 >
                   {flow.label}
                 </span>
@@ -262,7 +275,8 @@ function RunningCard({
                 className="block text-base font-semibold truncate hover:underline"
                 title={job.filename || ""}
               >
-                {job.filename || `Document #${job.doc_id}`}
+                {job.filename ||
+                  t("pipelineProgress.document", { doc_id: job.doc_id })}
               </Link>
             ) : (
               <span
@@ -274,9 +288,12 @@ function RunningCard({
             )}
           </div>
           <div className="hidden sm:flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
-            <Stat label="Processed" value={status.total_processed} />
             <Stat
-              label="Errors"
+              label={t("pipelineProgress.processed")}
+              value={status.total_processed}
+            />
+            <Stat
+              label={t("pipelineProgress.errors")}
               value={status.total_errors}
               tone={status.total_errors > 0 ? "red" : undefined}
             />
@@ -381,12 +398,16 @@ function Stepper({
   providers?: PipelineProviders | null;
   providerNames?: PipelineProviders | null;
 }) {
+  const { t } = useTranslation();
+
   return (
     <div>
       <div className="flex items-end justify-between mb-2">
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Pipeline · stage {Math.min(planned.length, progressIndex + 1)} of{" "}
-          {planned.length}
+          {t("pipelineProgress.pipelineStageOf", {
+            current: Math.min(planned.length, progressIndex + 1),
+            count: planned.length,
+          })}
         </span>
         <span className="text-xs font-semibold tabular-nums">
           {overallPct}%
@@ -444,7 +465,9 @@ function Stepper({
                   ) : isCurrent ? (
                     <AiOrb
                       state={stageOrbState(s)}
-                      aria-label={`${stageLabel(s)} running`}
+                      aria-label={t("pipeline.stageRunning", {
+                        stage: stageLabel(s),
+                      })}
                     />
                   ) : (
                     <Icon className="h-4 w-4" />
@@ -515,6 +538,8 @@ function MobileStages({
   providers?: PipelineProviders | null;
   providerNames?: PipelineProviders | null;
 }) {
+  const { t } = useTranslation();
+
   const activeStage =
     currentStage && planned.includes(currentStage)
       ? currentStage
@@ -525,7 +550,10 @@ function MobileStages({
     providerNames ?? null,
   );
   const summary = [
-    `Stage ${Math.min(planned.length, progressIndex + 1)} of ${planned.length}`,
+    t("pipelineProgress.stageOf", {
+      current: Math.min(planned.length, progressIndex + 1),
+      count: planned.length,
+    }),
     stageLabel(activeStage),
     activeProvider ?? "",
   ]
@@ -536,7 +564,7 @@ function MobileStages({
     <div>
       <div className="mb-1 flex items-end justify-between">
         <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Pipeline
+          {t("pipelineProgress.pipeline")}
         </span>
         <span className="text-xs font-semibold tabular-nums">
           {overallPct}%
@@ -553,7 +581,7 @@ function MobileStages({
       <details className="group/stages mt-1">
         <summary className="inline-flex cursor-pointer select-none list-none items-center gap-1 py-1 text-xs font-medium text-muted-foreground coarse:min-h-11 [&::-webkit-details-marker]:hidden">
           <ChevronRight className="h-3.5 w-3.5 transition-transform group-open/stages:rotate-90" />
-          Details
+          {t("common.details")}
         </summary>
         <ol className="mt-1 space-y-1.5">
           {planned.map((s, i) => {
@@ -573,7 +601,9 @@ function MobileStages({
                   ) : isCurrent ? (
                     <AiOrb
                       state={stageOrbState(s)}
-                      aria-label={`${stageLabel(s)} running`}
+                      aria-label={t("pipeline.stageRunning", {
+                        stage: stageLabel(s),
+                      })}
                     />
                   ) : (
                     <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/40" />
@@ -617,12 +647,18 @@ function PageProgress({
   total: number;
   stage: string | null | undefined;
 }) {
+  const { t } = useTranslation();
+
   const pct = Math.min(100, Math.round((current / total) * 100));
   return (
     <div>
       <div className="flex items-center justify-between text-xs mb-1">
         <span className="text-muted-foreground">
-          {stage ? `${stageLabel(stage)} · ` : ""}page {current} of {total}
+          {t("pipelineProgress.pageOf", {
+            prefix: stage ? `${stageLabel(stage)} · ` : "",
+            current,
+            total,
+          })}
         </span>
         <span className="font-semibold tabular-nums">{pct}%</span>
       </div>
@@ -645,14 +681,16 @@ function QueueCard({
 }: {
   queued: NonNullable<PipelineStatus["queued_jobs"]>;
 }) {
+  const { t } = useTranslation();
+
   return (
     <div className="rounded-xl border bg-card/50 p-4">
       <div className="flex items-center justify-between mb-2">
         <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Queue
+          {t("pipelineProgress.queue")}
         </p>
         <span className="text-xs text-muted-foreground tabular-nums">
-          {queued.length} waiting
+          {t("pipelineProgress.waiting", { count: queued.length })}
         </span>
       </div>
       <ul className="space-y-1">
@@ -707,7 +745,7 @@ function QueueCard({
         })}
         {queued.length > 5 && (
           <li className="px-2 pt-1 text-xs text-muted-foreground">
-            + {queued.length - 5} more queued
+            {t("pipelineProgress.moreQueued", { extra: queued.length - 5 })}
           </li>
         )}
       </ul>
@@ -763,12 +801,14 @@ function ProvidersRow({
   providerNames?: PipelineProviders | null;
   activeProviderId: string | null;
 }) {
+  const { t } = useTranslation();
+
   const entries = buildProviderEntries(providers, providerNames);
   if (entries.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
       <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-        Models
+        {t("pipelineProgress.models")}
       </span>
       {entries.map(({ family, id, label }) => {
         const active = id === activeProviderId;
@@ -843,6 +883,8 @@ function CancelJobButton({
   variant: "running" | "queued";
   disabled?: boolean;
 }) {
+  const { t } = useTranslation();
+
   const confirm = useConfirm();
   const { refresh } = usePipelineStatus();
   const { toast } = useToast();
@@ -855,14 +897,18 @@ function CancelJobButton({
     const ok = await confirm({
       title:
         variant === "running"
-          ? "Cancel running extraction?"
-          : "Remove from queue?",
+          ? t("pipelineProgress.cancelRunningExtraction")
+          : t("pipelineProgress.removeFromQueue"),
       description:
         variant === "running"
-          ? `The current stage on ${filename || `doc#${docId}`} will be aborted and the document marked as cancelled.`
-          : `${filename || `doc#${docId}`} will be removed from the queue and marked as cancelled.`,
-      confirmText: "Cancel job",
-      cancelText: "Keep",
+          ? t("pipelineProgress.theCurrentStageOnWill", {
+              name: filename || `doc#${docId}`,
+            })
+          : t("pipelineProgress.willBeRemovedFromThe", {
+              name: filename || `doc#${docId}`,
+            }),
+      confirmText: t("pipelineProgress.cancelJob"),
+      cancelText: t("pipelineProgress.keep"),
       variant: "destructive",
     });
     if (!ok) return;
@@ -872,7 +918,7 @@ function CancelJobButton({
       await refresh();
     } catch (err: any) {
       toast({
-        title: "Failed to cancel",
+        title: t("pipelineProgress.failedToCancel"),
         description: getErrorMessage(err),
         variant: "error",
       });
@@ -882,10 +928,10 @@ function CancelJobButton({
   };
 
   const title = disabled
-    ? "Upload jobs can't be cancelled from the queue yet"
+    ? t("pipelineProgress.uploadJobsCanTBe")
     : variant === "running"
-      ? "Cancel this extraction"
-      : "Remove from queue";
+      ? t("pipelineProgress.cancelThisExtraction")
+      : t("pipelineProgress.removeFromQueue2");
 
   if (variant === "running") {
     return (
@@ -901,7 +947,7 @@ function CancelJobButton({
         ) : (
           <X className="h-3.5 w-3.5" />
         )}
-        Cancel
+        {t("common.cancel")}
       </button>
     );
   }

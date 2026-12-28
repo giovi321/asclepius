@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pipeline worker used the settings it had at startup, so a provider
   enabled or changed in the web UI could be ignored until a restart. Each
   job now starts with the saved settings (#172).
+- "Auto-merge with AI" could propose merging a urine test into the blood test
+  of the same name, for example "pH (urine)" and "pH, Blood". Lab tests that
+  name different specimens are no longer proposed together (#177).
 
 ## [2.0.0] - 2026-12-23
 

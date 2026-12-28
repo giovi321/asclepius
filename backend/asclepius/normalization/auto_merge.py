@@ -13,7 +13,7 @@ import re
 import aiosqlite
 
 from asclepius.llm.base import LLMProvider
-from asclepius.normalization.knowledge_base import get_knowledge_base
+from asclepius.normalization.knowledge_base import get_knowledge_base, stated_specimen
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +296,26 @@ def _validate_proposals(proposals: list[dict], valid_ids: set[int]) -> list[dict
     return result
 
 
+def _drop_specimen_conflicts(proposals: list[dict], entries: list[dict]) -> list[dict]:
+    """Remove sources whose display names a different specimen than the group's.
+
+    The group's specimen is the target's, or the first one a source states.
+    """
+    specimens = {e["id"]: stated_specimen(e["canonical_display"]) for e in entries}
+    result = []
+    for p in proposals:
+        group = specimens[p["target_id"]]
+        sources = []
+        for s in p["source_ids"]:
+            if group and specimens[s] and specimens[s] != group:
+                continue
+            group = group or specimens[s]
+            sources.append(s)
+        if sources:
+            result.append({**p, "source_ids": sources})
+    return result
+
+
 async def _fetch_entries(
     db: aiosqlite.Connection, main_table: str, alias_table: str, fk_col: str
 ) -> list[dict]:
@@ -331,10 +351,12 @@ def _resolve_with_knowledge_base(
         return [], set()
 
     code_to_ids: dict[str, list[int]] = {}
+    is_lab = main_table == "norm_lab_tests"
     for e in entries:
+        specimen = stated_specimen(e["canonical_display"]) if is_lab else None
         names = [e["canonical_display"], *(e.get("aliases") or [])]
         for n in names:
-            code = kb.resolve(n)
+            code = kb.resolve(n, specimen)
             if code:
                 code_to_ids.setdefault(code, []).append(e["id"])
                 break
@@ -426,6 +448,8 @@ async def suggest_merges(
         raw = _parse_proposals(response, name_to_ids=_name_to_id_map(unresolved))
         valid_ids = {e["id"] for e in unresolved}
         llm_proposals = _validate_proposals(raw, valid_ids)
+        if main_table == "norm_lab_tests":
+            llm_proposals = _drop_specimen_conflicts(llm_proposals, unresolved)
         for p in llm_proposals:
             p.setdefault("confidence", "review")
             p.setdefault("source", "llm")

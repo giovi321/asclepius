@@ -16,7 +16,7 @@ from watchdog.events import (
 )
 from watchdog.observers import Observer
 
-from asclepius.config import AppConfig
+from asclepius.config import AppConfig, get_config
 from asclepius.db.connection import open_db
 
 logger = logging.getLogger(__name__)
@@ -367,6 +367,10 @@ def _pipeline_worker(
                 continue
 
             try:
+                # Look the config up per job: get_config() returns a new
+                # object after settings.yaml changes, so the one this thread
+                # was started with goes stale. A running job keeps its own.
+                job_config = get_config()
                 if kind == "reprocess":
                     logger.info(
                         "Pipeline worker processing reprocess: doc=%d mode=%s",
@@ -375,7 +379,7 @@ def _pipeline_worker(
                     )
                     await reprocess_document(
                         payload["doc_id"],
-                        config,
+                        job_config,
                         mode=payload.get("mode", "both"),
                         llm_provider_id=payload.get("llm_provider_id"),
                         ocr_provider_id=payload.get("ocr_provider_id"),
@@ -389,7 +393,7 @@ def _pipeline_worker(
                     )
                     await translate_document(
                         payload["doc_id"],
-                        config,
+                        job_config,
                         llm_provider_id=payload.get("llm_provider_id"),
                         resolved_providers=payload.get("resolved_providers"),
                         target_language=payload.get("target_language"),
@@ -402,7 +406,7 @@ def _pipeline_worker(
                     )
                     await translate_region(
                         payload["doc_id"],
-                        config,
+                        job_config,
                         region_row_id=payload["region_row_id"],
                         page=payload["page"],
                         bbox=payload["bbox"],
@@ -422,7 +426,7 @@ def _pipeline_worker(
 
                     await ai_edit_document(
                         payload["doc_id"],
-                        config,
+                        job_config,
                         requested_pages=payload["requested_pages"],
                         page_count=payload["page_count"],
                         ocr_provider_id=payload.get("ocr_provider_id"),
@@ -432,7 +436,7 @@ def _pipeline_worker(
                     )
                 else:
                     logger.info("Pipeline worker processing: %s", Path(file_path).name)
-                    await process_file(file_path, config)
+                    await process_file(file_path, job_config)
                 consecutive_provider_failures = 0  # success resets counter
             except ProviderUnreachableError as e:
                 consecutive_provider_failures += 1

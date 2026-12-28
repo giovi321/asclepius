@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The pipeline worker used the settings it had at startup, so a provider
+  enabled or changed in the web UI could be ignored until a restart. Each
+  job now starts with the saved settings (#172).
+
 ## [2.0.0] - 2026-12-23
 
 Security release. It fixes the findings of the December 2026 security audit,

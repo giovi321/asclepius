@@ -96,6 +96,38 @@ def _normalize(text: str) -> str:
     return s
 
 
+# Words that name the specimen of a lab test, in the languages of the bundled
+# data. Checked in order: blood comes last because it also appears in the names
+# of tests on other specimens ("Red Blood Cells (urine)").
+_SPECIMEN_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("urine", re.compile(r"urin\w*|orina|ur|\w+uri[ae]")),
+    ("csf", re.compile(r"csf|spinal|cerebrospinal|liquor\w*|\w*rachid\w*|cefalorraqu\w*")),
+    ("stool", re.compile(r"stool\w*|stuhl\w*|fa?ec\w*|féc\w*|selles|heces")),
+    ("saliva", re.compile(r"saliva\w*|salive|speichel\w*")),
+    (
+        "blood",
+        re.compile(
+            r"blood|blut\w*|sang|sangue|sangre|sanguin\w*|bld\w*|ser|serpl|plas|plasma\w*"
+            r"|serum|sérum|siero|sieric\w*|suero|sérique"
+        ),
+    ),
+)
+# "U-Calcium" and "Calcium (U)".
+_URINE_ABBREVIATION = re.compile(r"^\s*u\s*-|\(\s*u\s*\)")
+
+
+def stated_specimen(name: str) -> str | None:
+    """Return the specimen a lab test name mentions, or None if it names none."""
+    text = (name or "").casefold()
+    if _URINE_ABBREVIATION.search(text):
+        return "urine"
+    words = re.findall(r"[^\W_]+", text)
+    for specimen, pattern in _SPECIMEN_WORDS:
+        if any(pattern.fullmatch(w) for w in words):
+            return specimen
+    return None
+
+
 # --- loader ------------------------------------------------------------------
 
 
@@ -106,15 +138,37 @@ class KnowledgeBase:
         self.kind = kind
         self.code_label = _CODE_LABEL[kind]
         self._lookup: dict[str, str] = {}
+        self._code_specimen: dict[str, str] = {}
         self._entry_count = 0
         self._loaded_from: Path | None = None
 
-    def resolve(self, text: str) -> str | None:
-        """Return the external code (ATC / LOINC / ICD-10) for a name, or None."""
-        key = _normalize(text)
-        if not key:
-            return None
-        return self._lookup.get(key)
+    def _key(self, text: str) -> str:
+        """Lookup key for a name.
+
+        For lab tests, parentheses that hold a specimen are part of the name:
+        "pH (urine)" is looked up as "ph urine", never as plain "ph".
+        """
+        if self.kind == "lab_tests" and text:
+            text = _PAREN.sub(
+                lambda m: re.sub(r"[()]", " ", m[0]) if stated_specimen(m[0]) else m[0], text
+            )
+        return _normalize(text)
+
+    def resolve(self, text: str, specimen: str | None = None) -> str | None:
+        """Return the external code (ATC / LOINC / ICD-10) for a name, or None.
+
+        ``specimen`` is the one stated by the entry the name belongs to. A code
+        for another specimen is then not a match. A plain name usually means
+        blood, so for any other specimen the code has to state it.
+        """
+        key = self._key(text)
+        code = self._lookup.get(key) if key else None
+        if code is None or specimen is None:
+            return code
+        code_specimen = self._code_specimen.get(code)
+        if code_specimen == specimen or (code_specimen is None and specimen == "blood"):
+            return code
+        return None
 
     @property
     def entry_count(self) -> int:
@@ -175,8 +229,12 @@ class KnowledgeBase:
                     names.append(a["alias"])
                 elif isinstance(a, str):
                     names.append(a)
+            if self.kind == "lab_tests":
+                specimen = next(filter(None, map(stated_specimen, names)), None)
+                if specimen:
+                    self._code_specimen[code] = specimen
             for n in names:
-                key = _normalize(n)
+                key = self._key(n)
                 if not key:
                     continue
                 existing = seen.get(key)

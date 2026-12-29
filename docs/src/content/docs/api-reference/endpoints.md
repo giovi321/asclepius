@@ -285,6 +285,8 @@ The list response shape mirrors `/api/documents`:
 | `POST` | `/api/normalization/{type}/{id}/confirm` | Yes | Mark every auto-mapped alias on this entry as reviewed |
 | `POST` | `/api/normalization/{type}/merge` | Yes | Merge one source into a target |
 | `POST` | `/api/normalization/{type}/merge-batch` | Yes | Merge many sources; body takes `target_id` **or** `new_target: {canonical_code, canonical_display}` to create the target inline |
+| `GET` | `/api/normalization/{type}/merges` | Yes | List past merges, newest first (admin/editor) |
+| `POST` | `/api/normalization/{type}/merges/{merge_id}/undo` | Yes | Undo a merge (admin/editor); returns what was restored and what was left alone, 409 if it cannot be undone |
 | `POST` | `/api/normalization/{type}/auto-merge` | Yes | Propose merges; returns `{proposals, entries}` without executing anything. Each proposal carries `target_id`, `source_ids`, `reason`, plus `source` (`"knowledge_base"` for ATC/LOINC/ICD-10 same-code matches, `"llm"` for model proposals) and `confidence` (`"high"` or `"review"`) |
 
 **Types:** `lab_tests`, `specialties`, `diagnoses`, `medications`, `doctors`, `facilities`

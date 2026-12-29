@@ -4,11 +4,17 @@ import { X } from "lucide-react";
 
 type ToastVariant = "default" | "success" | "error" | "warning";
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface Toast {
   id: string;
   title: string;
   description?: string;
   variant: ToastVariant;
+  action?: ToastAction;
 }
 
 interface ToastContextType {
@@ -16,6 +22,8 @@ interface ToastContextType {
     title: string;
     description?: string;
     variant?: ToastVariant;
+    /** Optional button. A toast with one stays longer, so it can be used. */
+    action?: ToastAction;
   }) => void;
 }
 
@@ -34,13 +42,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const addToast = useCallback(
-    (opts: { title: string; description?: string; variant?: ToastVariant }) => {
+    (opts: {
+      title: string;
+      description?: string;
+      variant?: ToastVariant;
+      action?: ToastAction;
+    }) => {
       const id = String(++toastCounter);
       setToasts((prev) => [...prev, { id, variant: "default", ...opts }]);
       // Auto-remove after animation
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 5000);
+      setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        opts.action ? 13000 : 5000,
+      );
     },
     [],
   );
@@ -52,6 +68,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         {toasts.map((t) => (
           <ToastPrimitive.Root
             key={t.id}
+            duration={t.action ? 12000 : undefined}
             className={`group pointer-events-auto relative flex w-full items-center justify-between space-x-4 overflow-hidden rounded-md border p-4 shadow-overlay transition-all data-[swipe=cancel]:translate-x-0 data-[swipe=end]:translate-x-[var(--radix-toast-swipe-end-x)] data-[swipe=move]:translate-x-[var(--radix-toast-swipe-move-x)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[swipe=end]:animate-out data-[state=closed]:fade-out-80 data-[state=closed]:slide-out-to-right-full data-[state=open]:slide-in-from-bottom-full sm:data-[state=open]:slide-in-from-bottom-0 sm:data-[state=open]:slide-in-from-top-full ${variantStyles[t.variant]}`}
             onOpenChange={(open) => {
               if (!open) setToasts((prev) => prev.filter((x) => x.id !== t.id));
@@ -65,6 +82,15 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 <ToastPrimitive.Description className="text-sm opacity-90">
                   {t.description}
                 </ToastPrimitive.Description>
+              )}
+              {t.action && (
+                <ToastPrimitive.Action
+                  altText={t.action.label}
+                  onClick={t.action.onClick}
+                  className="justify-self-start text-sm font-medium underline hover:no-underline coarse:min-h-11"
+                >
+                  {t.action.label}
+                </ToastPrimitive.Action>
               )}
             </div>
             <ToastPrimitive.Close

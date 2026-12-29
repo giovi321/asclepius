@@ -72,7 +72,7 @@ async def test_digital_pdf_is_read_directly(tmp_path, config, vision_calls, prov
     assert engine == ocr.PDF_TEXT_ENGINE
     assert confidence == 1.0
     row = next(line for line in text.splitlines() if "HbA1c" in line)
-    assert row.split()[-2:] == ["31,0", "mmol/mol"]
+    assert row == "Emoglobina Glicata (HbA1c)   31,0   mmol/mol"
     # ``ocr_page_cache`` splits pages on blank lines.
     assert len(text.split("\n\n")) == 2
 

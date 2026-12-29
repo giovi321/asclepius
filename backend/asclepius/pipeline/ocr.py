@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 
 import httpx
@@ -113,12 +114,14 @@ def _own_page_text(page) -> str | None:
         return None
 
     # sort=True keeps a table row (test, value, unit, range) on one line.
+    # Its column padding is shortened: classification reads only the start of
+    # the text, and padding uses up the model's context.
     # Blank lines are dropped because they separate pages in ``ocr_text``.
     lines = page.get_text(sort=True).splitlines()
-    text = "\n".join(line.rstrip() for line in lines if line.strip())
+    text = "\n".join(re.sub(r"[ \t]{3,}", "   ", line.strip()) for line in lines if line.strip())
     if not text:
         return None if images or page.get_drawings() else ""
-    # Count without the spaces that sort=True adds to align columns.
+    # Count without the spaces between columns.
     chars = "".join(text.split())
     if len(chars) < _MIN_OWN_TEXT_CHARS:
         return None

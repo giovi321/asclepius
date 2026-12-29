@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-30
+
+Bug fixes. No upgrade steps and no database migration.
+
+### Fixed
+
+- Text read directly from a PDF kept long runs of spaces between columns. They
+  used up the text the model sees, so a lab report could be stored as another
+  document type without its results.
+- Requests to Ollama now ask for a context of 8192 tokens. Ollama's own default
+  is often 4096, and it cut off longer documents without an error. This needs
+  slightly more graphics memory.
+
 ## [2.1.2] - 2026-12-29
 
 Bug fixes. No upgrade steps and no database migration.

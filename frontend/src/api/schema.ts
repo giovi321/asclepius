@@ -2942,10 +2942,7 @@ export interface components {
     };
     /** Body_attach_imaging_report_api_imaging__study_id__report_post */
     Body_attach_imaging_report_api_imaging__study_id__report_post: {
-      /**
-       * File
-       * Format: binary
-       */
+      /** File */
       file?: string | null;
     };
     /** Body_replace_document_file_api_documents__doc_id__replace_file_post */
@@ -2958,7 +2955,10 @@ export interface components {
     };
     /** Body_upload_document_api_documents_upload_post */
     Body_upload_document_api_documents_upload_post: {
-      /** File */
+      /**
+       * File
+       * Format: binary
+       */
       file: string;
     };
     /** ChatRequest */

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Undo for merges of normalization entries (lab tests, specialties,
+  diagnoses, medications, doctors and facilities). **Merge history** lists
+  past merges, and undo restores the merged entries, their aliases and their
+  linked records. Records changed after the merge are left alone and listed.
+  Merges applied before this version cannot be undone (#186).
+
 ## [2.0.2] - 2026-12-29
 
 Bug fix. No upgrade steps and no database migration.

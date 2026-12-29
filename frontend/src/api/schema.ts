@@ -1761,6 +1761,48 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/normalization/{norm_type}/merges": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Merges
+     * @description Past merges, newest first. Non-admins see their own and those that only
+     *     touch patients they can access.
+     */
+    get: operations["list_merges_api_normalization__norm_type__merges_get"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/normalization/{norm_type}/merges/{merge_id}/undo": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Undo Merge
+     * @description Restore the merged entries, their aliases and their links. Records
+     *     changed since the merge are left alone and listed in ``skipped``.
+     */
+    post: operations["undo_merge_api_normalization__norm_type__merges__merge_id__undo_post"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/normalization/{norm_type}/{norm_id}": {
     parameters: {
       query?: never;
@@ -2905,18 +2947,12 @@ export interface components {
     };
     /** Body_replace_document_file_api_documents__doc_id__replace_file_post */
     Body_replace_document_file_api_documents__doc_id__replace_file_post: {
-      /**
-       * File
-       * Format: binary
-       */
+      /** File */
       file: string;
     };
     /** Body_upload_document_api_documents_upload_post */
     Body_upload_document_api_documents_upload_post: {
-      /**
-       * File
-       * Format: binary
-       */
+      /** File */
       file: string;
     };
     /** ChatRequest */
@@ -6690,6 +6726,69 @@ export interface operations {
       header?: never;
       path: {
         norm_type: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  list_merges_api_normalization__norm_type__merges_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        norm_type: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+        };
+      };
+    };
+  };
+  undo_merge_api_normalization__norm_type__merges__merge_id__undo_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        norm_type: string;
+        merge_id: number;
       };
       cookie?: never;
     };

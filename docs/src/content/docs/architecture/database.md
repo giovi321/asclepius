@@ -164,6 +164,7 @@ The diagram above is the core hub-and-spoke shape: `documents` in the middle, `p
 | `norm_specialties` + `norm_specialty_aliases` | Medical specialties with aliases |
 | `norm_diagnoses` + `norm_diagnosis_aliases` | Diagnosis codes (ICD-10) with aliases |
 | `norm_medications` + `norm_medication_aliases` | Medication names (ATC codes) with aliases |
+| `norm_merges` | Applied merges with the state needed to undo them |
 
 ### Learning Tables
 

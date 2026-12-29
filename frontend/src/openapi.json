@@ -4292,6 +4292,93 @@
         }
       }
     },
+    "/api/normalization/{norm_type}/merges": {
+      "get": {
+        "tags": ["normalization"],
+        "summary": "List Merges",
+        "description": "Past merges, newest first. Non-admins see their own and those that only\ntouch patients they can access.",
+        "operationId": "list_merges_api_normalization__norm_type__merges_get",
+        "parameters": [
+          {
+            "name": "norm_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Norm Type"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/normalization/{norm_type}/merges/{merge_id}/undo": {
+      "post": {
+        "tags": ["normalization"],
+        "summary": "Undo Merge",
+        "description": "Restore the merged entries, their aliases and their links. Records\nchanged since the merge are left alone and listed in ``skipped``.",
+        "operationId": "undo_merge_api_normalization__norm_type__merges__merge_id__undo_post",
+        "parameters": [
+          {
+            "name": "norm_type",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Norm Type"
+            }
+          },
+          {
+            "name": "merge_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Merge Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/normalization/{norm_type}/{norm_id}": {
       "get": {
         "tags": ["normalization"],
@@ -6901,7 +6988,6 @@
             "anyOf": [
               {
                 "type": "string",
-                "format": "binary",
                 "contentMediaType": "application/octet-stream"
               },
               {
@@ -6918,7 +7004,6 @@
         "properties": {
           "file": {
             "type": "string",
-            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -6931,7 +7016,6 @@
         "properties": {
           "file": {
             "type": "string",
-            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }

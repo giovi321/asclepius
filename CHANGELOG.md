@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- "Auto-merge with AI" could propose merging a percentage into the absolute
+  count or concentration of the same test, for example "Lymphocytes (%)" and
+  "Lymphocytes (absolute)". The test names and their units are now compared
+  first, and the AI model receives each lab test's units (#180).
+
 ## [2.0.1] - 2026-12-29
 
 Bug fixes. No upgrade steps and no database migration.

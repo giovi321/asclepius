@@ -128,6 +128,47 @@ def stated_specimen(name: str) -> str | None:
     return None
 
 
+# What a lab value measures, as far as merging is concerned: a share of a whole
+# or an amount per volume. Everything else is unknown, including ratios such as
+# mmol/mol, which reports use next to "%" for the same test (HbA1c).
+PERCENTAGE = "percentage"
+AMOUNT = "amount"
+
+_PERCENT = re.compile(
+    r"%|\bpercent|\bper cent\b|\bprozent|\bpourcent|\bporcent"
+    r"|/\s*100\s*(?:leu[ck]|wbc|white|er[iy]t|rbc|red|cell)"
+    r"|\b[nmva]fr\b"  # LOINC short names: number, mass, volume, arbitrary fraction
+)
+_PER_VOLUME = re.compile(
+    r"/\s*(?:100\s*)?(?:[dcmnfpu\u00b5\u03bc]|mu|mc)?l\b|/\s*(?:c\.?mm|mm\s*(?:\^?3|\u00b3))|/volume\]"
+)
+_VOLUME_PER_VOLUME = re.compile(r"(?:^|[\s(])[dcmu\u00b5\u03bc]?l\s*/")
+# "mg%" is an old spelling of mg/dL.
+_GRAM_PERCENT = re.compile(r"\b[mu\u00b5\u03bc]?g\s*%")
+_ABSOLUTE = re.compile(r"\babsol|\bassolut|\babs\.|\(\s*abs\s*\)|#")
+
+
+def unit_quantity(unit: str | None) -> str | None:
+    """Return PERCENTAGE or AMOUNT for a unit, or None when it is neither or both."""
+    text = re.sub(r"<[^>]*>|\\", "", (unit or "").casefold())
+    amount = bool(_PER_VOLUME.search(text)) and not _VOLUME_PER_VOLUME.search(text)
+    if _GRAM_PERCENT.search(text):
+        return AMOUNT
+    percentage = bool(_PERCENT.search(text))
+    if percentage == amount:
+        return None
+    return PERCENTAGE if percentage else AMOUNT
+
+
+def stated_quantity(name: str) -> str | None:
+    """Return what a lab test name says it measures, or None if it does not say."""
+    text = (name or "").casefold()
+    quantity = unit_quantity(text)
+    if _ABSOLUTE.search(text):
+        return None if quantity == PERCENTAGE else AMOUNT
+    return quantity
+
+
 # --- loader ------------------------------------------------------------------
 
 
@@ -139,6 +180,7 @@ class KnowledgeBase:
         self.code_label = _CODE_LABEL[kind]
         self._lookup: dict[str, str] = {}
         self._code_specimen: dict[str, str] = {}
+        self._code_quantity: dict[str, str] = {}
         self._entry_count = 0
         self._loaded_from: Path | None = None
 
@@ -154,16 +196,23 @@ class KnowledgeBase:
             )
         return _normalize(text)
 
-    def resolve(self, text: str, specimen: str | None = None) -> str | None:
+    def resolve(
+        self, text: str, specimen: str | None = None, quantity: str | None = None
+    ) -> str | None:
         """Return the external code (ATC / LOINC / ICD-10) for a name, or None.
 
-        ``specimen`` is the one stated by the entry the name belongs to. A code
-        for another specimen is then not a match. A plain name usually means
-        blood, so for any other specimen the code has to state it.
+        ``specimen`` and ``quantity`` are those of the entry the name belongs
+        to. A code for another specimen or quantity is then not a match. A plain
+        name usually means blood, so for any other specimen the code has to
+        state it.
         """
         key = self._key(text)
         code = self._lookup.get(key) if key else None
-        if code is None or specimen is None:
+        if code is None:
+            return None
+        if quantity and self._code_quantity.get(code, quantity) != quantity:
+            return None
+        if specimen is None:
             return code
         code_specimen = self._code_specimen.get(code)
         if code_specimen == specimen or (code_specimen is None and specimen == "blood"):
@@ -233,6 +282,9 @@ class KnowledgeBase:
                 specimen = next(filter(None, map(stated_specimen, names)), None)
                 if specimen:
                     self._code_specimen[code] = specimen
+                quantity = next(filter(None, map(stated_quantity, names)), None)
+                if quantity:
+                    self._code_quantity[code] = quantity
             for n in names:
                 key = self._key(n)
                 if not key:

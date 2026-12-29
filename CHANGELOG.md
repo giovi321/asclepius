@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-29
+
+Bug fixes and dependency updates. No upgrade steps and no database migration.
+
+### Changed
+
+- Updated the frontend, backend and documentation packages. The i18next
+  update includes security fixes.
+
+### Fixed
+
+- A job that started while settings were being saved could read an incomplete
+  settings file. The file is now replaced in one step.
+- A diagnosis or specialty used only by a medical event was visible in the
+  normalization list to users without access to that patient.
+- Suggestions for related documents failed with "No access" for admins without
+  an explicit grant on the patient.
+
 ## [2.1.0] - 2026-12-29
 
 Adds undo for merges. No upgrade steps: the new `norm_merges` table is

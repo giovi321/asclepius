@@ -147,7 +147,10 @@ async def _hidden_norm_ids(db: aiosqlite.Connection, tables: dict, current_user:
     visible: set[int] = set()
     allowed_list = sorted(allowed)
     marks = ",".join("?" * len(allowed_list))
-    for table, col in tables["doc_sources"]:
+    for ref in tables["ref_tables"]:
+        table, col = ref["table"], ref["col"]
+        if table == "doctors":  # shared vocabulary, not a patient record
+            continue
         # Identifiers come from the static NORM_TABLES map, never from input.
         cur = await db.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL")
         referenced.update(int(r[0]) for r in await cur.fetchall())

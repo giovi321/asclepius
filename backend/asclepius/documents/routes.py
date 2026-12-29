@@ -208,9 +208,7 @@ async def list_docs(
 ):
     # Validate patient access
     if patient_id is not None:
-        role = await check_patient_access(db, current_user["id"], patient_id)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access to this patient")
+        await require_patient_access(db, patient_id, current_user)
 
     # Accept both "doctor_id" and "doctor" parameter names
     effective_doctor = doctor_id or doctor

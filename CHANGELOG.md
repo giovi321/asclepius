@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Filtering the document or imaging list by patient, and the chat for a
+  patient, failed with "No access" for admins without an explicit grant on
+  that patient.
+
 ## [2.1.1] - 2026-12-29
 
 Bug fixes and dependency updates. No upgrade steps and no database migration.

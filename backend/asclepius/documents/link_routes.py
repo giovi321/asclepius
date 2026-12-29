@@ -9,12 +9,11 @@ from pydantic import BaseModel
 from asclepius.auth.session import get_current_user
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
-from asclepius.authz import require_document_access
+from asclepius.authz import require_document_access, require_patient_access
 from asclepius.documents.service import (
     get_document,
     get_document_links,
 )
-from asclepius.patients.service import check_patient_access
 
 logger = logging.getLogger(__name__)
 
@@ -142,10 +141,7 @@ async def suggest_document_links(
             status_code=400, detail="Document has no patient assigned — cannot suggest links"
         )
 
-    # Check access
-    role = await check_patient_access(db, current_user["id"], doc["patient_id"])
-    if not role:
-        raise HTTPException(status_code=403, detail="No access")
+    await require_patient_access(db, doc["patient_id"], current_user)
 
     # Get all other documents for the same patient
     cursor = await db.execute(
@@ -244,10 +240,7 @@ async def get_relevant_documents(
     if not doc.get("patient_id"):
         return {"suggestions": []}
 
-    # Check access
-    role = await check_patient_access(db, current_user["id"], doc["patient_id"])
-    if not role:
-        raise HTTPException(status_code=403, detail="No access")
+    await require_patient_access(db, doc["patient_id"], current_user)
 
     # Get existing links to exclude
     existing_links = await get_document_links(db, doc_id)

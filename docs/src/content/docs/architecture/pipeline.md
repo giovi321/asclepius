@@ -465,7 +465,7 @@ Chunked extraction runs the same two phases as the non-chunked path, but with Ph
 ### Page-aligned chunks
 
 1. Pages are loaded from the `ocr_page_cache` table (populated during OCR).
-2. Pages are greedily packed into chunks up to `_TARGET_CHUNK_CHARS` (~10k).
+2. Pages are greedily packed into chunks up to `_TARGET_CHUNK_CHARS` (~5k).
 3. The **last page of each chunk is repeated as the first page of the next** chunk, so any table spanning a page boundary is visible in full to at least one chunk.
 4. A preamble (`Chunk i of N, pages X-Y of Z, overlaps previous chunk`) is prepended so the LLM treats the text in context.
 

@@ -40,6 +40,10 @@ class _JobQueue:
         pass
 
 
+def _no_database():
+    raise RuntimeError("no database in this test")
+
+
 @pytest.fixture
 def save_provider(tmp_path, monkeypatch):
     """Write one enabled LLM provider to settings.yaml, as a save does."""
@@ -48,6 +52,10 @@ def save_provider(tmp_path, monkeypatch):
     os.utime(path, (1000, 1000))
     monkeypatch.setenv("ASCLEPIUS_CONFIG_PATH", str(path))
     monkeypatch.setattr(resolver, "_RELOAD_CHECK_INTERVAL_S", 0.0)
+    # Worker threads left running by earlier tests open the database in their
+    # idle sweep, which calls get_config(). One that did so in the middle of a
+    # save below would cache a half-written file. Keep them out.
+    monkeypatch.setattr(watcher, "open_db", _no_database)
     get_config.cache_clear()
     saves = 0
 

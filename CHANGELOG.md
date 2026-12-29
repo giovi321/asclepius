@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-29
+
+Bug fixes and dependency updates. No upgrade steps and no database migration.
+
+### Changed
+
+- Updated the frontend, backend and documentation packages. The i18next
+  update includes security fixes.
+
 ### Fixed
 
 - A job that started while settings were being saved could read an incomplete

@@ -7,11 +7,11 @@ from pydantic import BaseModel, Field
 
 import aiosqlite
 from asclepius.auth.session import get_current_user
+from asclepius.authz import require_patient_access
 from asclepius.chat import rate_limit as chat_rate_limit
 from asclepius.chat.service import chat_with_rag
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
-from asclepius.patients.service import check_patient_access
 from asclepius.pipeline.provider_factory import (
     _build_general_llm_provider,
     ProviderUnreachableError,
@@ -32,9 +32,7 @@ async def chat(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     if body.patient_id:
-        role = await check_patient_access(db, current_user["id"], body.patient_id)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access to this patient")
+        await require_patient_access(db, body.patient_id, current_user)
 
     limited = chat_rate_limit.check_and_record(current_user["id"])
     if limited is not None:
@@ -76,9 +74,7 @@ async def chat_history(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     if patient_id:
-        role = await check_patient_access(db, current_user["id"], patient_id)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access")
+        await require_patient_access(db, patient_id, current_user)
 
     cursor = await db.execute(
         """SELECT id, role, content, sources, created_at FROM chat_history
@@ -108,9 +104,7 @@ async def clear_chat_history(
     db: aiosqlite.Connection = Depends(get_db),
 ):
     if patient_id:
-        role = await check_patient_access(db, current_user["id"], patient_id)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access")
+        await require_patient_access(db, patient_id, current_user)
 
     await db.execute(
         """DELETE FROM chat_history

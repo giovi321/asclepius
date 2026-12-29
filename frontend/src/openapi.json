@@ -6901,6 +6901,7 @@
             }
           },
           {
+                "format": "binary",
             "name": "rowid",
             "in": "path",
             "required": true,
@@ -6917,6 +6918,7 @@
               "application/json": {
                 "schema": {}
               }
+            "format": "binary",
             }
           },
           "422": {
@@ -6929,6 +6931,7 @@
               }
             }
           }
+            "format": "binary",
         }
       }
     }

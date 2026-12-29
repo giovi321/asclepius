@@ -58,7 +58,9 @@ class _FakeResponse:
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise httpx.HTTPStatusError(
-                "error", request=None, response=None  # type: ignore[arg-type]
+                "error",
+                request=None,
+                response=None,  # type: ignore[arg-type]
             )
 
 
@@ -337,9 +339,7 @@ async def test_openai_retries_three_times_then_raises():
     async def _no_sleep(_):
         return None
 
-    with patch.object(httpx.AsyncClient, "post", boom), patch.object(
-        asyncio, "sleep", _no_sleep
-    ):
+    with patch.object(httpx.AsyncClient, "post", boom), patch.object(asyncio, "sleep", _no_sleep):
         with pytest.raises(httpx.ConnectError):
             await provider._generate("prompt", max_output_tokens=128)
 
@@ -501,9 +501,7 @@ async def test_openai_chat_sets_response_format_from_schema():
     post, captured = _openai_post_returning("{}")
     provider = OpenAIProvider(api_key="k", model="gpt", base_url="http://oai/v1", timeout=5)
     with patch.object(httpx.AsyncClient, "post", post):
-        await provider.chat(
-            [{"role": "user", "content": "x"}], "SYS", json_schema=schema
-        )
+        await provider.chat([{"role": "user", "content": "x"}], "SYS", json_schema=schema)
     rf = captured["body"]["response_format"]
     assert rf["type"] == "json_schema"
     assert rf["json_schema"]["schema"] == schema
@@ -610,3 +608,15 @@ async def test_openai_token_limit_field(monkeypatch, base_url, field, absent):
     await provider._raw_generate("p", force_json=False, timeout=5, max_output_tokens=7)
     assert len(bodies) == 2
     assert all(field in b and absent not in b for b in bodies)
+
+
+@pytest.mark.asyncio
+async def test_ollama_requests_ask_for_a_large_enough_context():
+    """Ollama's default context silently cuts off long prompts."""
+    post, captured = _ollama_post_returning("ok")
+    provider = OllamaProvider(base_url="http://ollama", model="qwen", timeout=5)
+    with patch.object(httpx.AsyncClient, "post", post):
+        await provider._raw_generate("p", force_json=False, timeout=5, max_output_tokens=7)
+        assert captured["body"]["options"] == {"num_predict": 7, "num_ctx": 8192}
+        await provider.chat([], "sys")
+        assert captured["body"]["options"]["num_ctx"] == 8192

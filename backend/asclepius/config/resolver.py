@@ -5,6 +5,7 @@ import hmac
 import logging
 import os
 import secrets as _secrets
+import shutil
 import time
 import uuid as _uuid
 from functools import lru_cache
@@ -129,6 +130,34 @@ def _migrate_vision_extraction_ocr_yaml(data: dict) -> bool:
     return True
 
 
+def write_settings_yaml(path: Path, data: dict) -> None:
+    """Replace the settings file in one step.
+
+    ``get_config`` reads the file from other threads while a save runs. The
+    new content goes to a temporary file that is then renamed over the old
+    one, so a reader gets the old settings or the new ones, never a part.
+    """
+    content = yaml.dump(data, default_flow_style=False, allow_unicode=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    target = path.resolve()  # keep a symlinked settings file a symlink
+    tmp = target.with_name(f".{target.name}.{_uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "w") as fh:
+            if target.exists():
+                shutil.copymode(target, tmp)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            # A file mounted on its own into a container cannot be renamed over.
+            logger.warning("Could not replace %s, writing it in place", target, exc_info=True)
+            target.write_text(content)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _persist_yaml(data: dict) -> None:
     """Write the raw YAML dict back to disk at ASCLEPIUS_CONFIG_PATH.
 
@@ -139,8 +168,7 @@ def _persist_yaml(data: dict) -> None:
         return
     config_path = os.environ.get("ASCLEPIUS_CONFIG_PATH", "config/settings.yaml")
     path = Path(config_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
 
 def _new_credential_id() -> str:

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A job that started while settings were being saved could read an incomplete
+  settings file. The file is now replaced in one step.
+- A diagnosis or specialty used only by a medical event was visible in the
+  normalization list to users without access to that patient.
+
 ## [2.1.0] - 2026-12-29
 
 Adds undo for merges. No upgrade steps: the new `norm_merges` table is

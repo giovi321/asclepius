@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-29
+
+Bug fixes. No upgrade steps and no database migration.
+
+### Fixed
+
+- PDFs that contain their own text were read as images when a vision model was
+  the selected OCR provider, which could store wrong or invented lab values.
+  Their own text is now used with every OCR provider. Scanned pages are still
+  read by the selected provider. Documents processed earlier are not changed:
+  reprocess them to correct them.
+- Filtering the document or imaging list by patient, and the chat for a
+  patient, failed with "No access" for admins without an explicit grant on
+  that patient.
+
 ## [2.1.1] - 2026-12-29
 
 Bug fixes and dependency updates. No upgrade steps and no database migration.

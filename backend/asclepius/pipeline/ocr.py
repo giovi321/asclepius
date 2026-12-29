@@ -36,6 +36,13 @@ _render_page_for_vision = render_page_for_vision
 
 OCR_DPI = 300
 
+# Engine name stored for documents read from the PDF's own text.
+PDF_TEXT_ENGINE = "PDF text"
+_MIN_OWN_TEXT_CHARS = 50
+_MAX_IMAGE_SHARE = 0.25
+_MAX_HIDDEN_SHARE = 0.2
+_MAX_UNREADABLE_SHARE = 0.02
+
 
 # ── CPU-bound helpers ─────────────────────────────────────────────
 #
@@ -84,6 +91,62 @@ def _embedded_page_texts(path: Path, max_pages: int | None = None) -> list[str]:
         return [doc.load_page(i).get_text() for i in range(n)]
     finally:
         doc.close()
+
+
+def _is_unreadable(char: str) -> bool:
+    """True for characters a PDF font without a usable mapping produces."""
+    return char == "\ufffd" or "\ue000" <= char <= "\uf8ff" or (char < " " and char not in "\t\n\r")
+
+
+def _own_page_text(page) -> str | None:
+    """Return the text a digital PDF page carries itself, or None if it needs OCR.
+
+    A page needs OCR when it is a scan (large images, or the invisible text
+    layer a scanner adds, which is itself OCR output), when it has too little
+    text, or when its fonts do not map to readable characters. An empty page
+    returns "".
+    """
+    page_area = abs(page.rect.width * page.rect.height) or 1.0
+    images = page.get_image_info()
+    image_area = sum(abs((fitz.Rect(i["bbox"]) & page.rect).get_area()) for i in images)
+    if image_area / page_area > _MAX_IMAGE_SHARE:
+        return None
+
+    # sort=True keeps a table row (test, value, unit, range) on one line.
+    # Blank lines are dropped because they separate pages in ``ocr_text``.
+    lines = page.get_text(sort=True).splitlines()
+    text = "\n".join(line.rstrip() for line in lines if line.strip())
+    if not text:
+        return None if images or page.get_drawings() else ""
+    # Count without the spaces that sort=True adds to align columns.
+    chars = "".join(text.split())
+    if len(chars) < _MIN_OWN_TEXT_CHARS:
+        return None
+    if sum(map(_is_unreadable, chars)) / len(chars) > _MAX_UNREADABLE_SHARE:
+        return None
+
+    total = hidden = 0
+    for span in page.get_texttrace():
+        count = len(span["chars"])
+        total += count
+        if span["type"] == 3:  # PDF text render mode 3: invisible
+            hidden += count
+    if total and hidden / total > _MAX_HIDDEN_SHARE:
+        return None
+    return text
+
+
+def _own_page_texts(path: Path, max_pages: int) -> list[str | None]:
+    """``_own_page_text`` for each page, or an empty list if the PDF can't be read."""
+    try:
+        doc = fitz.open(str(path))
+        try:
+            return [_own_page_text(doc.load_page(i)) for i in range(min(len(doc), max_pages))]
+        finally:
+            doc.close()
+    except Exception:
+        logger.warning("Could not read the text of %s, using OCR", path.name, exc_info=True)
+        return []
 
 
 def _open_capped_image(path: Path) -> Image.Image:
@@ -136,10 +199,20 @@ async def extract_text(
     Falls back through lower-priority providers if text extraction is empty.
     Falls back to legacy config.ocr.engine if no provider list is configured.
 
+    A PDF whose pages all carry their own text is read directly, whichever
+    provider is selected: the text is exact, while a vision model can misread
+    or invent values.
+
     Returns: (text, confidence, engine_used)
     """
     path = Path(file_path)
     ext = path.suffix.lower()
+
+    if ext == ".pdf":
+        cap = max(1, int(config.pipeline.max_ocr_pages or 500))
+        own_texts = await asyncio.to_thread(_own_page_texts, path, cap)
+        if any(own_texts) and all(t is not None for t in own_texts):
+            return "\n\n".join(t for t in own_texts if t), 1.0, PDF_TEXT_ENGINE
 
     # Use a specific OCR provider if requested
     if ocr_provider_id:
@@ -489,7 +562,8 @@ async def _extract_llm_vision(
 ) -> tuple[str, float, str]:
     """Use LLM with vision capability to OCR document pages.
 
-    Renders each page as an image and sends it to the LLM.
+    Renders each page as an image and sends it to the LLM. PDF pages that
+    carry their own text are read directly instead.
     Works with Claude (native vision), OpenAI, or Ollama vision models.
     """
 
@@ -510,9 +584,14 @@ async def _extract_llm_vision(
         try:
             total_pages = _page_limit(config, len(doc), path.name)
             pipeline_status["processing_pages"] = total_pages
+            own_texts = await asyncio.to_thread(_own_page_texts, path, total_pages)
 
             for page_idx in range(total_pages):
                 pipeline_status["processing_page_current"] = page_idx + 1
+                own_text = own_texts[page_idx] if own_texts else None
+                if own_text is not None:
+                    text_parts.append(own_text)
+                    continue
                 logger.info(
                     "LLM vision OCR: page %d/%d of %s", page_idx + 1, total_pages, path.name
                 )

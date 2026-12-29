@@ -8,7 +8,6 @@ from fastapi import HTTPException
 
 import aiosqlite
 from asclepius.authz import require_patient_access
-from asclepius.patients.service import check_patient_access
 
 
 async def require_study_access(
@@ -107,9 +106,7 @@ async def list_imaging_studies_query(
     params: list = []
 
     if patient_id:
-        role = await check_patient_access(db, current_user["id"], patient_id)
-        if not role:
-            raise HTTPException(status_code=403, detail="No access")
+        await require_patient_access(db, patient_id, current_user)
         conditions.append("s.patient_id = ?")
         params.append(patient_id)
     else:

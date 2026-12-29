@@ -93,11 +93,12 @@ async def _suggest(names, target_id, source_ids):
     async with aiosqlite.connect(":memory:") as db:
         db.row_factory = aiosqlite.Row
         await db.executescript(
-            "CREATE TABLE norm_lab_tests (id INTEGER PRIMARY KEY, canonical_code, canonical_display);"
+            "CREATE TABLE norm_lab_tests (id INTEGER PRIMARY KEY, canonical_code, canonical_display, unit_preferred);"
+            "CREATE TABLE lab_results (id INTEGER PRIMARY KEY, norm_lab_test_id, unit);"
             "CREATE TABLE norm_lab_test_aliases (id INTEGER PRIMARY KEY, norm_lab_test_id, alias, language);"
         )
         await db.executemany(
-            "INSERT INTO norm_lab_tests VALUES (?, ?, ?)",
+            "INSERT INTO norm_lab_tests VALUES (?, ?, ?, NULL)",
             [(i, f"code-{i}", n) for i, n in enumerate(names, start=1)],
         )
         result = await suggest_merges(

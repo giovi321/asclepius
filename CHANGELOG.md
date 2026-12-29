@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
+Adds undo for merges. No upgrade steps: the new `norm_merges` table is
+created at startup and existing data is not changed.
+
 ### Added
 
 - Undo for merges of normalization entries (lab tests, specialties,

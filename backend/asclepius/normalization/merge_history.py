@@ -25,6 +25,13 @@ _TRIGGER_COPIES = {
 # Foreign keys on doctor rows, checked before a deleted doctor is restored.
 _MAIN_ROW_REFS = {"norm_specialty_id": "norm_specialties", "facility_id": "facilities"}
 
+# Column that names a record in the undo report.
+_LABEL_COLUMNS = {
+    "doctors": "name",
+    "lab_results": "test_name_original",
+    "medical_events": "title",
+}
+
 HISTORY_LIMIT = 100
 
 
@@ -396,7 +403,7 @@ async def _restore_links(
             known[old] = await _exists(db, main_table, old)
         if row[col] != target_id or (old is not None and not known[old]):
             document_id = row_id if table == "documents" else row.get("document_id")
-            label = row.get("name") if table == "doctors" else row.get("test_name_original")
+            label = row.get(_LABEL_COLUMNS.get(table, ""))
             skipped.append(_skip(table, document_id, row.get("patient_id"), "changed", label))
             continue
         children = []

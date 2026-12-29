@@ -39,11 +39,12 @@ NORM_TABLES = {
         "fk": "norm_specialty_id",
         # Every table whose schema declares an FK to norm_specialties(id) must
         # appear here, otherwise the source row's DELETE in _merge_one violates
-        # the FK constraint. Per schema.sql: documents, doctors, encounters.
+        # the FK constraint. test_merge_undo.py checks this against the schema.
         "ref_tables": [
             {"table": "encounters", "col": "norm_specialty_id"},
             {"table": "documents", "col": "norm_specialty_id"},
             {"table": "doctors", "col": "norm_specialty_id"},
+            {"table": "medical_events", "col": "norm_specialty_id"},
         ],
         "doc_sources": [
             ("documents", "norm_specialty_id"),
@@ -54,7 +55,10 @@ NORM_TABLES = {
         "main": "norm_diagnoses",
         "aliases": "norm_diagnosis_aliases",
         "fk": "norm_diagnosis_id",
-        "ref_tables": [{"table": "encounters", "col": "norm_diagnosis_id"}],
+        "ref_tables": [
+            {"table": "encounters", "col": "norm_diagnosis_id"},
+            {"table": "medical_events", "col": "norm_diagnosis_id"},
+        ],
         "doc_sources": [("encounters", "norm_diagnosis_id")],
     },
     "medications": {

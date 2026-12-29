@@ -26,6 +26,7 @@ VALID_TABLES = {
     "medications",
     "documents",
     "imaging_studies",
+    "medical_events",
 }
 
 VALID_COLUMNS = {

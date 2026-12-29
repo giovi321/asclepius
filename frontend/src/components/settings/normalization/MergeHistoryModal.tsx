@@ -43,6 +43,7 @@ const RECORD_LABELS: Record<string, string> = {
   alias: "Alias",
   lab_results: "Lab result",
   documents: "Document",
+  medical_events: "Medical event",
   encounters: "Encounter",
   imaging_studies: "Imaging study",
   medications: "Medication",

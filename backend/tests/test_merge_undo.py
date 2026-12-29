@@ -4,6 +4,8 @@ import aiosqlite
 import pytest
 import pytest_asyncio
 
+from asclepius.normalization.routes import NORM_TABLES
+
 BASE = "/api/normalization"
 # Everything a merge may change. Compared before the merge and after the undo.
 TABLES = (
@@ -17,6 +19,7 @@ TABLES = (
     "documents",
     "encounters",
     "imaging_studies",
+    "medical_events",
     "extraction_corrections",
 )
 
@@ -306,3 +309,65 @@ async def test_single_merge_endpoint_is_recorded(client, raw):
     resp = await client.post(f"{BASE}/lab_tests/merge", json={"source_id": a, "target_id": t})
     await _undo(client, "lab_tests", resp.json()["merge_id"])
     assert await _state(raw) == before
+
+
+async def _event_with(db, kind):
+    """Two entries of ``kind``; the first one is used by a medical event."""
+    table, col = {
+        "diagnoses": ("norm_diagnoses", "norm_diagnosis_id"),
+        "specialties": ("norm_specialties", "norm_specialty_id"),
+    }[kind]
+    src, dst = [
+        await _insert(db, table, canonical_code=f"zz-{n}", canonical_display=f"Zz {n}")
+        for n in ("a", "t")
+    ]
+    pid, _ = await _document(db, "undo-a")
+    event = await _insert(
+        db, "medical_events", patient_id=pid, title="Event", event_type="diagnosis", **{col: src}
+    )
+    return src, dst, f"SELECT {col} FROM medical_events WHERE id = {event}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["diagnoses", "specialties"])
+async def test_medical_events_follow_the_merge_and_the_undo(client, raw, kind):
+    src, dst, link = await _event_with(raw, kind)
+    before = await _state(raw)
+    merge_id = await _merge(client, kind, [src], dst)
+    assert await _one(raw, link) == dst
+    await _undo(client, kind, merge_id)
+    assert await _one(raw, link) == src
+    assert await _state(raw) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["diagnoses", "specialties"])
+async def test_deleting_an_entry_used_by_a_medical_event(client, raw, kind):
+    src, _, link = await _event_with(raw, kind)
+    assert (await client.delete(f"{BASE}/{kind}/{src}")).status_code == 200
+    assert await _one(raw, link) is None
+    assert await _one(raw, "SELECT COUNT(*) FROM medical_events") == 1
+
+
+@pytest.mark.asyncio
+async def test_undo_leaves_a_medical_event_changed_since_the_merge(client, raw):
+    src, dst, link = await _event_with(raw, "diagnoses")
+    merge_id = await _merge(client, "diagnoses", [src], dst)
+    await raw.execute("UPDATE medical_events SET norm_diagnosis_id = NULL")
+    await raw.commit()
+    report = await _undo(client, "diagnoses", merge_id)
+    assert await _one(raw, link) is None
+    assert [(s["table"], s["label"]) for s in report["skipped"]] == [("medical_events", "Event")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(NORM_TABLES))
+async def test_every_foreign_key_to_an_entry_is_known_to_the_merge(client, raw, kind):
+    spec = NORM_TABLES[kind]
+    cursor = await raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    found = set()
+    for (table,) in await cursor.fetchall():
+        for fk in await (await raw.execute(f"PRAGMA foreign_key_list({table})")).fetchall():
+            if fk[2] == spec["main"] and table != spec["aliases"]:
+                found.add((table, fk[3]))
+    assert found == {(r["table"], r["col"]) for r in spec["ref_tables"]}

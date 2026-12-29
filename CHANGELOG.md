@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   linked records. Records changed after the merge are left alone and listed.
   Merges applied before this version cannot be undone (#186).
 
+### Fixed
+
+- Merging or deleting a diagnosis or specialty that a medical event uses
+  failed with an error. A merge now moves the event to the merged entry, and
+  deleting an entry clears it from the event.
+
 ## [2.0.2] - 2026-12-29
 
 Bug fix. No upgrade steps and no database migration.

@@ -360,6 +360,10 @@ Each provider has its own timeout setting (on the provider entry, not the creden
 
 Increase the provider timeout for very large documents, slow inference servers, or large models. For LLM-vision OCR the effective timeout is never lower than 300 seconds regardless of the configured value. Retries and backoff come from the **credential**, so two providers on the same endpoint share a retry policy.
 
+### Context size on Ollama
+
+Text requests to Ollama ask for a context of 8192 tokens, prompt and answer together. Ollama's own default is often 4096 and longer prompts are cut off without an error. The larger context needs slightly more graphics memory (about 0.7 GB for `qwen3:14b`).
+
 ### Wall-clock budget on Ollama
 
 `timeout` is the httpx **read** timeout, the idle interval between bytes. On a genuinely wedged connection where the server accepts the POST but never replies (seen with stuck Ollama generate workers), the read timer can fail to fire and the request hangs indefinitely, holding the credential's gate slot with it.

@@ -235,6 +235,10 @@ The `provider_name` stored in the database is the user-configured display name (
 3. Continue until text is extracted or all providers exhausted
 4. If all fail → mark document as `needs_review`
 
+### PDFs with their own text
+
+Before any provider runs, each PDF page is checked for text of its own. If every page has it, that text is used and no OCR runs, whichever provider is selected. The engine is stored as `PDF text`. A page counts as a scan, and goes to the provider, when images cover more than 25% of it, when its text is the invisible layer added by a scanner, when it has under 50 characters, or when its fonts don't map to readable characters. In a PDF that mixes both kinds, LLM Vision reads only the scanned pages. Re-running OCR on chosen pages from AI Edit always uses the selected provider.
+
 ### Tesseract (Local)
 
 1. For PDFs: try embedded text first (from digital PDFs)

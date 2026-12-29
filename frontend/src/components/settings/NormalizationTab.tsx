@@ -1,5 +1,6 @@
 import NormalizationToolbar from "./normalization/NormalizationToolbar";
 import AutoMergePanel from "./normalization/AutoMergePanel";
+import MergeHistoryModal from "./normalization/MergeHistoryModal";
 import LinkedDocumentsModal from "./normalization/LinkedDocumentsModal";
 import BatchMergeBar from "./normalization/BatchMergeBar";
 import NormalizationTable from "./normalization/NormalizationTable";
@@ -29,6 +30,7 @@ export default function NormalizationTab() {
         autoMergeLoading={n.autoMergeLoading}
         canAutoMerge={n.normItems.length >= 2}
         itemCount={n.normItems.length}
+        onShowHistory={() => n.setShowHistory(true)}
       />
 
       {n.autoMergeProposals !== null && (
@@ -44,6 +46,14 @@ export default function NormalizationTab() {
           }
           onUpdateTarget={n.updateProposalTarget}
           onToggleSource={n.toggleProposalSource}
+        />
+      )}
+
+      {n.showHistory && (
+        <MergeHistoryModal
+          normType={n.normType}
+          onUndo={n.undoMerge}
+          onClose={() => n.setShowHistory(false)}
         />
       )}
 

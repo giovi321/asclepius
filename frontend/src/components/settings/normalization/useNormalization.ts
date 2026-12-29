@@ -5,8 +5,14 @@ import { getErrorMessage } from "@/lib/errors";
 import { useConfirm } from "@/contexts/ConfirmContext";
 import { buildBulkConfirm, shouldConfirmBulk } from "@/lib/confirmBulk";
 import { useToast } from "@/contexts/ToastContext";
-import { DEFAULT_NORM, isNormType, type NormItem, type NormType } from "./types";
+import {
+  DEFAULT_NORM,
+  isNormType,
+  type NormItem,
+  type NormType,
+} from "./types";
 import { type AutoMergeProposal } from "./AutoMergePanel";
+import { plural, type MergeUndoReport } from "./MergeHistoryModal";
 
 /**
  * Owns the data/merge orchestration the NormalizationTab renders: the
@@ -62,6 +68,8 @@ export function useNormalization() {
   } | null>(null);
   const [linkedLoading, setLinkedLoading] = useState(false);
 
+  const [showHistory, setShowHistory] = useState(false);
+
   const [autoMergeLoading, setAutoMergeLoading] = useState(false);
   const [autoMergeProposals, setAutoMergeProposals] = useState<
     AutoMergeProposal[] | null
@@ -88,6 +96,43 @@ export function useNormalization() {
     setExpandedId(null);
     setDetail(null);
   }, [normType, normFilter, searchQuery]);
+
+  const undoMerge = async (mergeId: number): Promise<boolean> => {
+    try {
+      const res = await api.post<MergeUndoReport>(
+        `/normalization/${normType}/merges/${mergeId}/undo`,
+      );
+      const r = res.data;
+      const skipped = r.skipped.length + r.skipped_hidden;
+      toast({
+        title: "Merge undone",
+        description: skipped
+          ? `${plural(skipped, "item", "items")} changed since the merge and ${skipped === 1 ? "was" : "were"} left alone. See Merge history.`
+          : `${plural(r.aliases_restored, "alias", "aliases")} and ${plural(r.records_restored, "record", "records")} restored.`,
+        variant: skipped ? "warning" : "success",
+      });
+    } catch (err) {
+      toast({
+        title: "Undo failed",
+        description: getErrorMessage(err, "Undo failed"),
+        variant: "error",
+      });
+      return false;
+    }
+    setExpandedId(null);
+    setDetail(null);
+    loadList();
+    return true;
+  };
+
+  const notifyMerged = (mergeId: number | null | undefined) => {
+    if (mergeId == null) return;
+    toast({
+      title: "Merge applied",
+      variant: "success",
+      action: { label: "Undo merge", onClick: () => void undoMerge(mergeId) },
+    });
+  };
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -145,7 +190,11 @@ export function useNormalization() {
     });
     if (!ok) return;
     try {
-      await api.post(`/normalization/${normType}/merge-batch`, payload);
+      const res = await api.post(
+        `/normalization/${normType}/merge-batch`,
+        payload,
+      );
+      notifyMerged(res.data?.merge_id);
     } catch (err: any) {
       const d = getErrorMessage(err, "Merge failed");
       toast({
@@ -292,10 +341,11 @@ export function useNormalization() {
       );
       if (!ok) return;
     }
-    await api.post(`/normalization/${normType}/merge-batch`, {
+    const res = await api.post(`/normalization/${normType}/merge-batch`, {
       source_ids: sources,
       target_id: proposal.target_id,
     });
+    notifyMerged(res.data?.merge_id);
     setAutoMergeProposals(
       (prev) => prev?.filter((p) => p !== proposal) ?? null,
     );
@@ -403,7 +453,11 @@ export function useNormalization() {
     });
     if (!ok) return;
     try {
-      await api.post(`/normalization/${normType}/merge-batch`, payload);
+      const res = await api.post(
+        `/normalization/${normType}/merge-batch`,
+        payload,
+      );
+      notifyMerged(res.data?.merge_id);
     } catch (err: any) {
       const d = getErrorMessage(err, "Merge failed");
       toast({
@@ -423,6 +477,9 @@ export function useNormalization() {
   };
 
   return {
+    showHistory,
+    setShowHistory,
+    undoMerge,
     normType,
     setNormType,
     normItems,

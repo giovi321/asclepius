@@ -110,6 +110,21 @@ Every merge:
 
 Batch merges run every step inside a single transaction.
 
+### Undoing a merge
+
+Every merge can be undone, from the message shown right after it or later from **Merge history** in the filter row. A batch is undone as one operation. Undo:
+
+- restores the merged entries with their code, display name and other fields
+- moves their aliases and linked records back
+- removes the alias and the correction records that the merge added
+- removes the target if the merge created it and nothing else uses it
+
+Records and aliases that were changed or deleted after the merge are left as they are and listed in the history. Records imported after the merge stay on the target.
+
+Undo is refused, and changes nothing, when the target was itself merged later (undo that merge first), when the target was deleted, or when another entry now uses the code of a merged entry.
+
+The roles that can merge can also undo. Editors see their own merges and those that only touch patients they can access. Merges applied before version 2.1.0 were not recorded and cannot be undone.
+
 ## Reference data
 
 Asclepius ships with two layers of bundled medical reference data:
@@ -168,4 +183,6 @@ A per-install override at `$ASCLEPIUS_CONFIG_PATH/../knowledge/{medications,diag
 | `POST` | `/api/normalization/{type}/{id}/confirm` | Mark every auto-mapped alias on this entry as reviewed |
 | `POST` | `/api/normalization/{type}/merge` | Merge one source into a target |
 | `POST` | `/api/normalization/{type}/merge-batch` | Merge many sources into an existing target **or** a newly-created one (`target_id` or `new_target: {canonical_code, canonical_display}`) |
+| `GET` | `/api/normalization/{type}/merges` | List past merges, newest first |
+| `POST` | `/api/normalization/{type}/merges/{merge_id}/undo` | Undo a merge; returns what was restored and what was left alone (409 if it cannot be undone) |
 | `POST` | `/api/normalization/{type}/auto-merge` | Ask the LLM for merge proposals; returns `{proposals, entries}` without executing anything |

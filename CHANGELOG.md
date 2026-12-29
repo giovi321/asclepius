@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Text read directly from a PDF kept long runs of spaces between columns. They
+  used up the text the model sees, so a lab report could be stored as another
+  document type without its results.
+
 ## [2.1.2] - 2026-12-29
 
 Bug fixes. No upgrade steps and no database migration.

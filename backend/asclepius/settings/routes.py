@@ -23,6 +23,7 @@ import aiosqlite
 from asclepius.audit.service import audit_log, get_client_ip
 from asclepius.auth.session import get_current_user, require_role
 from asclepius.config import get_config
+from asclepius.config.resolver import write_settings_yaml
 from asclepius.db.connection import get_db
 from asclepius.email.sender import SMTP_MAX_TIMEOUT_SECONDS
 from asclepius.util.net import UnsafeUrlError, same_url, validate_outbound_url
@@ -545,8 +546,7 @@ async def update_settings(
             obj = getattr(obj, part)
         setattr(obj, parts[-1], value)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     # Runtime pipeline start/stop when pipeline_watch_enabled changes
     if "pipeline_watch_enabled" in changes and request is not None:

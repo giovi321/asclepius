@@ -3,7 +3,7 @@
   "info": {
     "title": "Asclepius",
     "description": "Self-hosted medical records manager",
-    "version": "2.1.3"
+    "version": "2.1.4"
   },
   "paths": {
     "/health": {

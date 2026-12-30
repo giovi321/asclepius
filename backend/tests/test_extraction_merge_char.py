@@ -228,9 +228,7 @@ def test_section_merge_concatenates_and_dedups_rows():
 
     # Phase 4: unified merge — was [Zestril/Lisinopril, Zestril/Lisinopril,
     # Bayer/Aspirin] (dup Lisinopril), now concatenate+dedup → one Lisinopril.
-    med_keys = [
-        (m["brand_name"], m["active_ingredient_original"]) for m in merged["medications"]
-    ]
+    med_keys = [(m["brand_name"], m["active_ingredient_original"]) for m in merged["medications"]]
     assert med_keys == [
         ("Zestril", "Lisinopril"),
         ("Bayer", "Aspirin"),
@@ -399,9 +397,10 @@ def test_vision_merge_full_synthetic_matches_chunked_output():
     # concatenate+dedup.
     assert [r["test_name_original"] for r in merged["lab_results"]] == ["WBC", "RBC", "Glucose"]
     # Phase 4: unified merge — was [Zestril/Lisinopril] only, now +Bayer/Aspirin.
-    assert [
-        (m["brand_name"], m["active_ingredient_original"]) for m in merged["medications"]
-    ] == [("Zestril", "Lisinopril"), ("Bayer", "Aspirin")]
+    assert [(m["brand_name"], m["active_ingredient_original"]) for m in merged["medications"]] == [
+        ("Zestril", "Lisinopril"),
+        ("Bayer", "Aspirin"),
+    ]
     # Phase 4: unified merge — was [Hypertension] only, now +Type 2 diabetes.
     assert [d["diagnosis_original"] for d in merged["diagnoses"]] == [
         "Hypertension",
@@ -421,3 +420,11 @@ def test_vision_merge_full_synthetic_matches_chunked_output():
     # Scalar fields unchanged: first non-empty doc_type / encounter win.
     assert merged["doc_type"] == "lab_report"
     assert merged["encounter"] == {"encounter_date": "2024-01-02", "provider": "Dr A"}
+
+
+def test_three_page_lab_report_is_split():
+    """A dense lab report must not go to the model as one long request."""
+    from asclepius.pipeline.chunked_extraction import _TARGET_CHUNK_CHARS, _build_page_chunks
+
+    chunks = _build_page_chunks(["x" * 2300] * 3, _TARGET_CHUNK_CHARS)
+    assert [(c["page_start"], c["page_end"]) for c in chunks] == [(1, 2), (2, 3)]

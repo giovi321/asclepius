@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-30
+
+Bug fix. No upgrade steps and no database migration.
+
 ### Fixed
 
 - A lab report of a few pages could be sent to the model in one request, and a

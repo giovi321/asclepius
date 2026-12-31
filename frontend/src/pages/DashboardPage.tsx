@@ -106,7 +106,7 @@ export default function DashboardPage() {
         />
         <StatCard
           icon={AlertCircle}
-          label={t("dashboardPage.unclassified")}
+          label={t("nav.unclassified")}
           value={stats.unclassified}
           href="/unclassified"
         />
@@ -171,13 +171,13 @@ export default function DashboardPage() {
                   </p>
                   <p className="hidden truncate text-xs text-muted-foreground sm:block">
                     {formatDocType(doc.doc_type)} | {getBestDate(doc) || "—"} |{" "}
-                    {doc.patient_name || t("nav.unclassified")}
+                    {doc.patient_name || t("dashboardPage.unclassified")}
                   </p>
                 </div>
                 <div className="flex min-w-0 items-center justify-between gap-2 sm:shrink-0 sm:justify-end">
                   <p className="min-w-0 truncate text-xs text-muted-foreground sm:hidden">
                     {formatDocType(doc.doc_type)} | {getBestDate(doc) || "—"} |{" "}
-                    {doc.patient_name || t("nav.unclassified")}
+                    {doc.patient_name || t("dashboardPage.unclassified")}
                   </p>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${getStatusClasses(doc.status)}`}

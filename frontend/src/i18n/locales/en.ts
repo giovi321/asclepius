@@ -76,6 +76,7 @@ export const en = {
   "common.cancel": "Cancel",
   "pipeline.regionTranslate": "Region translate",
   "metricsStrip.pageOf": "Page {{pageCurrent}} of {{pageTotal}}",
+  "metricsStrip.queuedChip": "{{label}} (queued)",
   "metricsStrip.stages": "Stages",
   "pipeline.visionLlm": "Vision-LLM",
   "metricsStrip.pipelineQueued": "Pipeline: {{count}} queued",

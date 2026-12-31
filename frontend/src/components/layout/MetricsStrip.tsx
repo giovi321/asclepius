@@ -120,17 +120,16 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
       q.kind === "vision" ? Eye : q.kind === "ocr" ? ScanText : Brain;
     // The semaphore in backend/asclepius/llm/gate.py is per-credential, not
     // per-kind: only one of the same-credential chips actually shows
-    // ``running=1`` at any moment — the others queue. The status suffix
-    // makes that explicit so the user doesn't read the dual chips as
-    // parallel calls.
-    const statusSuffix =
-      q.in_flight > 0 ? "" : q.waiting > 0 ? " (queued)" : "";
+    // ``running=1`` at any moment — the others queue. The queued label makes
+    // that explicit so the user doesn't read the dual chips as parallel calls.
+    const name = modelsLabel ? `${shortName} · ${modelsLabel}` : shortName;
     chips.push({
       key: `${q.kind}-${q.credential_id}`,
       icon,
-      label: modelsLabel
-        ? `${shortName} · ${modelsLabel}${statusSuffix}`
-        : `${shortName}${statusSuffix}`,
+      label:
+        q.in_flight === 0 && q.waiting > 0
+          ? i18n.t("metricsStrip.queuedChip", { label: name })
+          : name,
       cardTitle: `${shortName} · ${kindLabel}`,
       cardSubtitle: modelsLabel || undefined,
       running: q.in_flight,

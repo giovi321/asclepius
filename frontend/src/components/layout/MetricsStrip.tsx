@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { stageLabel } from "@/lib/pipelineStages";
 import {
   DEFAULT_KIND_BADGE,
   KIND_BADGE_CLASSES,
@@ -70,9 +71,9 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
   if (job || status.processing) {
     const filename = job?.filename ?? status.processing ?? "";
     const stageRaw = job?.stage ?? status.processing_step ?? null;
-    const step = stageRaw ? ` · ${stageRaw.replace(/_/g, " ")}` : "";
+    const step = stageRaw ? ` · ${stageLabel(stageRaw)}` : "";
     const kind = job?.kind ?? "upload";
-    const kindLabel = KIND_LABELS[kind] ?? "Upload";
+    const kindLabel = KIND_LABELS[kind] ?? i18n.t("pipeline.upload");
     const pageCurrent = job?.page_current ?? status.processing_page_current;
     const pageTotal = job?.page_total ?? status.processing_pages;
     const pageInfo =
@@ -81,19 +82,14 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
         : "";
     const stagesInfo =
       (job?.stages_planned || []).length > 0
-        ? `${i18n.t("metricsStrip.stages")}: ${job!.stages_planned.map((s) => (job!.stages_done.includes(s) ? `✓ ${s.replace(/_/g, " ")}` : s.replace(/_/g, " "))).join(" → ")}`
+        ? `${i18n.t("metricsStrip.stages")}: ${job!.stages_planned.map((s) => (job!.stages_done.includes(s) ? `✓ ${stageLabel(s)}` : stageLabel(s))).join(" → ")}`
         : "";
     chips.push({
       key: "pipeline-doc",
       icon: FileText,
       label: `${kindLabel}: ${filename}${step}`,
       cardTitle: filename || "Pipeline",
-      cardSubtitle: [
-        kindLabel,
-        stageRaw?.replace(/_/g, " "),
-        pageInfo,
-        stagesInfo,
-      ]
+      cardSubtitle: [kindLabel, stageLabel(stageRaw), pageInfo, stagesInfo]
         .filter(Boolean)
         .join(" · "),
       colorClass: KIND_BADGE_CLASSES[kind] ?? DEFAULT_KIND_BADGE,
@@ -162,7 +158,7 @@ function buildChips(status: PipelineStatus): ChipSpec[] {
     } else {
       label =
         total > 0
-          ? i18n.t("metricsStrip.pipelineIdleProcessed", { total })
+          ? i18n.t("metricsStrip.pipelineIdleProcessed", { count: total })
           : i18n.t("metricsStrip.pipelineIdle");
       cardSubtitle = last
         ? i18n.t("metricsStrip.last", { value: last })

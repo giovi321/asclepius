@@ -117,7 +117,7 @@ export default function DashboardPage() {
             pipeline?.watcher_active
               ? pipeline?.processing
                 ? t("dashboardPage.active")
-                : t("metricsStrip.idle")
+                : t("dashboardPage.idle")
               : t("dashboardPage.stopped")
           }
           href="/settings"

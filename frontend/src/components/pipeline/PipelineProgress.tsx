@@ -144,7 +144,9 @@ function IdleCard({ status }: { status: PipelineStatus }) {
           </p>
           <p className="text-xs text-muted-foreground sm:hidden">
             <span className="tabular-nums">{status.total_processed}</span>{" "}
-            {t("pipelineProgress.processedLower")}
+            {t("pipelineProgress.processedLower", {
+              count: status.total_processed,
+            })}
             <span className="mx-1 opacity-30">|</span>
             <span
               className={
@@ -155,7 +157,7 @@ function IdleCard({ status }: { status: PipelineStatus }) {
             >
               {status.total_errors}
             </span>{" "}
-            {t("pipelineProgress.errorsLower")}
+            {t("pipelineProgress.errorsLower", { count: status.total_errors })}
           </p>
         </div>
         <div className="hidden sm:flex items-center gap-3 text-xs text-muted-foreground">
@@ -654,11 +656,13 @@ function PageProgress({
     <div>
       <div className="flex items-center justify-between text-xs mb-1">
         <span className="text-muted-foreground">
-          {t("pipelineProgress.pageOf", {
-            prefix: stage ? `${stageLabel(stage)} · ` : "",
-            current,
-            total,
-          })}
+          {stage
+            ? t("pipelineProgress.stagePageOf", {
+                stage: stageLabel(stage),
+                current,
+                total,
+              })
+            : t("pipelineProgress.pageOf", { current, total })}
         </span>
         <span className="font-semibold tabular-nums">{pct}%</span>
       </div>
@@ -745,7 +749,7 @@ function QueueCard({
         })}
         {queued.length > 5 && (
           <li className="px-2 pt-1 text-xs text-muted-foreground">
-            {t("pipelineProgress.moreQueued", { extra: queued.length - 5 })}
+            {t("pipelineProgress.moreQueued", { count: queued.length - 5 })}
           </li>
         )}
       </ul>

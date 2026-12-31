@@ -2,14 +2,16 @@
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 import aiosqlite
+from asclepius.audit.service import audit_log, get_client_ip
 from asclepius.auth.session import get_current_user, require_role
 from asclepius.authz import accessible_patient_ids
 from asclepius.config import get_config
 from asclepius.db.connection import get_db
+from asclepius.normalization import merge_history
 from asclepius.normalization.auto_merge import suggest_merges
 from asclepius.normalization.service import NormService
 
@@ -37,11 +39,12 @@ NORM_TABLES = {
         "fk": "norm_specialty_id",
         # Every table whose schema declares an FK to norm_specialties(id) must
         # appear here, otherwise the source row's DELETE in _merge_one violates
-        # the FK constraint. Per schema.sql: documents, doctors, encounters.
+        # the FK constraint. test_merge_undo.py checks this against the schema.
         "ref_tables": [
             {"table": "encounters", "col": "norm_specialty_id"},
             {"table": "documents", "col": "norm_specialty_id"},
             {"table": "doctors", "col": "norm_specialty_id"},
+            {"table": "medical_events", "col": "norm_specialty_id"},
         ],
         "doc_sources": [
             ("documents", "norm_specialty_id"),
@@ -52,7 +55,10 @@ NORM_TABLES = {
         "main": "norm_diagnoses",
         "aliases": "norm_diagnosis_aliases",
         "fk": "norm_diagnosis_id",
-        "ref_tables": [{"table": "encounters", "col": "norm_diagnosis_id"}],
+        "ref_tables": [
+            {"table": "encounters", "col": "norm_diagnosis_id"},
+            {"table": "medical_events", "col": "norm_diagnosis_id"},
+        ],
         "doc_sources": [("encounters", "norm_diagnosis_id")],
     },
     "medications": {
@@ -141,7 +147,10 @@ async def _hidden_norm_ids(db: aiosqlite.Connection, tables: dict, current_user:
     visible: set[int] = set()
     allowed_list = sorted(allowed)
     marks = ",".join("?" * len(allowed_list))
-    for table, col in tables["doc_sources"]:
+    for ref in tables["ref_tables"]:
+        table, col = ref["table"], ref["col"]
+        if table == "doctors":  # shared vocabulary, not a patient record
+            continue
         # Identifiers come from the static NORM_TABLES map, never from input.
         cur = await db.execute(f"SELECT DISTINCT {col} FROM {table} WHERE {col} IS NOT NULL")
         referenced.update(int(r[0]) for r in await cur.fetchall())
@@ -173,6 +182,66 @@ async def list_norms(
     if hidden:
         items = [i for i in items if i.get("id") not in hidden]
     return items
+
+
+@router.get("/{norm_type}/merges", dependencies=[Depends(require_role("admin", "editor"))])
+async def list_merges(
+    norm_type: str,
+    current_user: dict = Depends(get_current_user),
+    db: aiosqlite.Connection = Depends(get_db),
+):
+    """Past merges, newest first. Non-admins see their own and those that only
+    touch patients they can access."""
+    tables = _validate_type(norm_type)
+    return await merge_history.list_merges(
+        db,
+        norm_type=norm_type,
+        main_table=tables["main"],
+        user_id=current_user["id"],
+        allowed=await accessible_patient_ids(db, current_user["id"]),
+    )
+
+
+@router.post(
+    "/{norm_type}/merges/{merge_id}/undo",
+    dependencies=[Depends(require_role("admin", "editor"))],
+)
+async def undo_merge(
+    norm_type: str,
+    merge_id: int,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: aiosqlite.Connection = Depends(get_db),
+):
+    """Restore the merged entries, their aliases and their links. Records
+    changed since the merge are left alone and listed in ``skipped``."""
+    tables = _validate_type(norm_type)
+    svc = NormService(db, tables)
+    try:
+        report = await merge_history.undo(
+            db,
+            merge_id,
+            norm_type=norm_type,
+            main_table=svc.main_table,
+            alias_table=svc.alias_table,
+            fk_col=svc.fk_col,
+            ref_tables=svc.ref_tables,
+            user_id=current_user["id"],
+            allowed=await accessible_patient_ids(db, current_user["id"]),
+        )
+    except merge_history.UndoError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if report is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    await audit_log(
+        db,
+        current_user["id"],
+        "normalization.merge_undo",
+        norm_type,
+        merge_id,
+        ip_address=get_client_ip(request),
+    )
+    return report
 
 
 @router.get("/{norm_type}/{norm_id}")
@@ -280,8 +349,10 @@ async def merge_norms(
 ):
     tables = _validate_type(norm_type)
     svc = NormService(db, tables)
-    await svc.merge(body.source_id, body.target_id)
-    return {"ok": True}
+    merge_id = await svc.merge_batch(
+        [body.source_id], body.target_id, norm_type=norm_type, user_id=current_user["id"]
+    )
+    return {"ok": True, "merge_id": merge_id}
 
 
 @router.post(
@@ -304,6 +375,7 @@ async def merge_norms_batch(
             target_id = await svc.create_entry(
                 canonical_code=body.new_target.canonical_code.strip(),
                 canonical_display=body.new_target.canonical_display.strip(),
+                commit=False,
             )
         except aiosqlite.IntegrityError as e:
             raise HTTPException(
@@ -316,14 +388,22 @@ async def merge_norms_batch(
         raise HTTPException(status_code=400, detail="target_id or new_target required")
 
     try:
-        await svc.merge_batch(body.source_ids, target_id)
+        merge_id = await svc.merge_batch(
+            body.source_ids,
+            target_id,
+            norm_type=norm_type,
+            user_id=current_user["id"],
+            target_created=body.new_target is not None,
+        )
     except Exception as e:
+        await db.rollback()
         logger.exception("merge-batch failed for %s into %s", body.source_ids, target_id)
         raise HTTPException(status_code=500, detail=f"Merge failed: {e}") from e
     return {
         "ok": True,
         "target_id": target_id,
         "merged": len([s for s in body.source_ids if s != target_id]),
+        "merge_id": merge_id,
     }
 
 

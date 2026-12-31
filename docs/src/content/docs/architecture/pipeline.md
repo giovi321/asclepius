@@ -235,6 +235,10 @@ The `provider_name` stored in the database is the user-configured display name (
 3. Continue until text is extracted or all providers exhausted
 4. If all fail → mark document as `needs_review`
 
+### PDFs with their own text
+
+Before any provider runs, each PDF page is checked for text of its own. If every page has it, that text is used and no OCR runs, whichever provider is selected. The engine is stored as `PDF text`. A page counts as a scan, and goes to the provider, when images cover more than 25% of it, when its text is the invisible layer added by a scanner, when it has under 50 characters, or when its fonts don't map to readable characters. In a PDF that mixes both kinds, LLM Vision reads only the scanned pages. Re-running OCR on chosen pages from AI Edit always uses the selected provider.
+
 ### Tesseract (Local)
 
 1. For PDFs: try embedded text first (from digital PDFs)
@@ -461,7 +465,7 @@ Chunked extraction runs the same two phases as the non-chunked path, but with Ph
 ### Page-aligned chunks
 
 1. Pages are loaded from the `ocr_page_cache` table (populated during OCR).
-2. Pages are greedily packed into chunks up to `_TARGET_CHUNK_CHARS` (~10k).
+2. Pages are greedily packed into chunks up to `_TARGET_CHUNK_CHARS` (~5k).
 3. The **last page of each chunk is repeated as the first page of the next** chunk, so any table spanning a page boundary is visible in full to at least one chunk.
 4. A preamble (`Chunk i of N, pages X-Y of Z, overlaps previous chunk`) is prepended so the LLM treats the text in context.
 

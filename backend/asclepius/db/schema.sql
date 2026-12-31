@@ -482,6 +482,21 @@ CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE ON documents BEGIN
     VALUES (new.id, new.ocr_text, new.raw_extraction);
 END;
 
+-- Applied merges of normalization entries, with what is needed to undo them.
+CREATE TABLE IF NOT EXISTS norm_merges (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    norm_type TEXT NOT NULL,  -- 'lab_tests', 'doctors', etc.
+    target_id INTEGER NOT NULL,  -- no FK: the target may be deleted later
+    target_display TEXT,
+    snapshot TEXT NOT NULL,  -- JSON, see normalization/merge_history.py
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    undone_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    undone_at DATETIME,
+    undo_report TEXT  -- JSON
+);
+CREATE INDEX IF NOT EXISTS idx_norm_merges_type ON norm_merges(norm_type, id);
+
 -- Audit log (tracks user actions for compliance and debugging)
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

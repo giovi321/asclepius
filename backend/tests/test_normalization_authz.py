@@ -61,9 +61,7 @@ async def test_admin_sees_all_linked_documents(client, db_path):
 @pytest.mark.asyncio
 async def test_viewer_cannot_rename_norm_entry(client, make_user_client):
     viewer, _ = await make_user_client("nz-mut", role="viewer")
-    resp = await viewer.patch(
-        "/api/normalization/lab_tests/1", json={"canonical_display": "Pwned"}
-    )
+    resp = await viewer.patch("/api/normalization/lab_tests/1", json={"canonical_display": "Pwned"})
     assert resp.status_code == 403
 
 
@@ -80,3 +78,49 @@ async def test_editor_can_rename_norm_entry(client, make_user_client):
         "/api/normalization/lab_tests/1", json={"canonical_display": "Hemoglobin (edited)"}
     )
     assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,table,col",
+    [
+        ("diagnoses", "norm_diagnoses", "norm_diagnosis_id"),
+        ("specialties", "norm_specialties", "norm_specialty_id"),
+    ],
+)
+async def test_entries_of_a_hidden_medical_event_are_hidden(
+    client, db_path, make_user_client, kind, table, col
+):
+    pid_a, _ = await _seed_doc_with_lab(db_path, "nz-ev-a", "NZ A")
+    pid_b, _ = await _seed_doc_with_lab(db_path, "nz-ev-b", "NZ B")
+    ids = {}
+    async with aiosqlite.connect(db_path) as db:
+        for name, pids in {
+            "own": [pid_a],
+            "other": [pid_b],
+            "both": [pid_a, pid_b],
+            "unused": [],
+        }.items():
+            cur = await db.execute(
+                f"INSERT INTO {table} (canonical_code, canonical_display) VALUES (?, ?)",
+                (f"zz-{name}", f"Zz {name}"),
+            )
+            ids[name] = cur.lastrowid
+            for pid in pids:
+                await db.execute(
+                    f"INSERT INTO medical_events (patient_id, title, event_type, {col}) "
+                    "VALUES (?, 'Event', 'diagnosis', ?)",
+                    (pid, ids[name]),
+                )
+        await db.commit()
+    editor, _ = await make_user_client("nz-ev", role="editor", patient_grants={pid_a: "editor"})
+
+    async def seen(c):
+        rows = (await c.get(f"/api/normalization/{kind}")).json()
+        return {n for n, i in ids.items() if i in {r["id"] for r in rows}}
+
+    assert await seen(editor) == {"own", "both", "unused"}
+    assert await seen(client) == set(ids)
+    url = f"/api/normalization/{kind}"
+    assert (await editor.get(f"{url}/{ids['other']}")).status_code == 404
+    assert (await editor.get(f"{url}/{ids['own']}")).status_code == 200

@@ -12,6 +12,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Italian for the dashboard, the pipeline progress card and the pipeline
   status strip.
 
+## [2.1.4] - 2026-12-30
+
+Bug fix. No upgrade steps and no database migration.
+
+### Fixed
+
+- A lab report of a few pages could be sent to the model in one request, and a
+  local model then ran into its time limit and stored no results. Documents are
+  now split into smaller parts.
+
+## [2.1.3] - 2026-12-30
+
+Bug fixes. No upgrade steps and no database migration.
+
+### Fixed
+
+- Text read directly from a PDF kept long runs of spaces between columns. They
+  used up the text the model sees, so a lab report could be stored as another
+  document type without its results.
+- Requests to Ollama now ask for a context of 8192 tokens. Ollama's own default
+  is often 4096, and it cut off longer documents without an error. This needs
+  slightly more graphics memory.
+
+## [2.1.2] - 2026-12-29
+
+Bug fixes. No upgrade steps and no database migration.
+
+### Fixed
+
+- PDFs that contain their own text were read as images when a vision model was
+  the selected OCR provider, which could store wrong or invented lab values.
+  Their own text is now used with every OCR provider. Scanned pages are still
+  read by the selected provider. Documents processed earlier are not changed:
+  reprocess them to correct them.
+- Filtering the document or imaging list by patient, and the chat for a
+  patient, failed with "No access" for admins without an explicit grant on
+  that patient.
+
+## [2.1.1] - 2026-12-29
+
+Bug fixes and dependency updates. No upgrade steps and no database migration.
+
+### Changed
+
+- Updated the frontend, backend and documentation packages. The i18next
+  update includes security fixes.
+
+### Fixed
+
+- A job that started while settings were being saved could read an incomplete
+  settings file. The file is now replaced in one step.
+- A diagnosis or specialty used only by a medical event was visible in the
+  normalization list to users without access to that patient.
+- Suggestions for related documents failed with "No access" for admins without
+  an explicit grant on the patient.
+
+## [2.1.0] - 2026-12-29
+
+Adds undo for merges. No upgrade steps: the new `norm_merges` table is
+created at startup and existing data is not changed.
+
+### Added
+
+- Undo for merges of normalization entries (lab tests, specialties,
+  diagnoses, medications, doctors and facilities). **Merge history** lists
+  past merges, and undo restores the merged entries, their aliases and their
+  linked records. Records changed after the merge are left alone and listed.
+  Merges applied before this version cannot be undone (#186).
+
+### Fixed
+
+- Merging or deleting a diagnosis or specialty that a medical event uses
+  failed with an error. A merge now moves the event to the merged entry, and
+  deleting an entry clears it from the event.
+
+## [2.0.2] - 2026-12-29
+
+Bug fix. No upgrade steps and no database migration.
+
+### Fixed
+
+- "Auto-merge with AI" could propose merging a percentage into the absolute
+  count or concentration of the same test, for example "Lymphocytes (%)" and
+  "Lymphocytes (absolute)". The test names and their units are now compared
+  first, and the AI model receives each lab test's units (#180).
+
+## [2.0.1] - 2026-12-29
+
+Bug fixes. No upgrade steps and no database migration.
+
+### Fixed
+
+- The pipeline worker used the settings it had at startup, so a provider
+  enabled or changed in the web UI could be ignored until a restart. Each
+  job now starts with the saved settings (#172).
+- "Auto-merge with AI" could propose merging a urine test into the blood test
+  of the same name, for example "pH (urine)" and "pH, Blood". Lab tests that
+  name different specimens are no longer proposed together (#177).
+
 ## [2.0.0] - 2026-12-23
 
 Security release. It fixes the findings of the December 2026 security audit,

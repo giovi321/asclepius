@@ -110,6 +110,21 @@ Every merge:
 
 Batch merges run every step inside a single transaction.
 
+### Undoing a merge
+
+Every merge can be undone, from the message shown right after it or later from **Merge history** in the filter row. A batch is undone as one operation. Undo:
+
+- restores the merged entries with their code, display name and other fields
+- moves their aliases and linked records back
+- removes the alias and the correction records that the merge added
+- removes the target if the merge created it and nothing else uses it
+
+Records and aliases that were changed or deleted after the merge are left as they are and listed in the history. Records imported after the merge stay on the target.
+
+Undo is refused, and changes nothing, when the target was itself merged later (undo that merge first), when the target was deleted, or when another entry now uses the code of a merged entry.
+
+The roles that can merge can also undo. Editors see their own merges and those that only touch patients they can access. Merges applied before version 2.1.0 were not recorded and cannot be undone.
+
 ## Reference data
 
 Asclepius ships with two layers of bundled medical reference data:
@@ -142,10 +157,10 @@ These files are **not** loaded into the database. They sit in memory and are con
 The knowledge files are **never sent to any LLM, in part or in whole**, they're not in the system prompt, the user prompt, or any context passed to the model. The data path is entirely in-process Python:
 
 1. **Lazy load.** On the first auto-merge call for a given category, `knowledge_base.py` reads the relevant JSON file from disk once and builds a flat `dict[str, str]` mapping `normalized_alias → external_code` (~30k keys for medications, ~6k for diagnoses, ~3k for lab tests). The dict is cached at module scope; later calls reuse it. Per-process memory: a few MB.
-2. **Normalization.** Each alias key is casefolded, has trailing dosage tokens stripped (`"Augmentin 500mg"` → `"augmentin"`), parenthetical content removed, and punctuation collapsed. The same normalization is applied to every entry name being looked up.
-3. **Lookup.** For each canonical entry the user is reviewing, every alias and the canonical display are normalized and looked up in the dict (O(1) per name). The first hit wins; the entry is tagged with that external code. Entries that don't hit anything are unresolved.
+2. **Normalization.** Each alias key is casefolded, has trailing dosage tokens stripped (`"Augmentin 500mg"` → `"augmentin"`), parenthetical content removed, and punctuation collapsed. For lab tests, parentheses that name a specimen are kept: `"pH (urine)"` is looked up as `"ph urine"`. The same normalization is applied to every entry name being looked up.
+3. **Lookup.** For each canonical entry the user is reviewing, every alias and the canonical display are normalized and looked up in the dict (O(1) per name). The first hit wins; the entry is tagged with that external code. Entries that don't hit anything are unresolved. A lab test whose display name states a specimen (urine, blood, CSF, stool, saliva) only accepts a code for that specimen. In the same way, a percentage only accepts a code for a percentage, and a count or concentration only a code for one. This is read from the name, else from the units in its results, else from its preferred unit. LLM proposals that mix specimens, or percentages with counts or concentrations, are dropped too.
 4. **Group.** Resolved entries are bucketed by external code. Any bucket with two or more entries becomes a deterministic merge proposal (`source: "knowledge_base"`, `confidence: "high"`) with a reason like *"Same ATC code (J01CA04)"*. No LLM call has happened at this point.
-5. **Residual to the LLM.** Only the **unresolved** entries are placed into the prompt sent to the configured General LLM. The prompt does not include the knowledge dictionary, the resolved entries, the external codes, or the matches found in step 3. If everything resolved, the LLM call is **skipped entirely**, you'll see no `gate.enter` log line for that auto-merge run.
+5. **Residual to the LLM.** Only the **unresolved** entries are placed into the prompt sent to the configured General LLM. Lab tests include their preferred unit and the units seen in results, but no values, ranges or patient data. The prompt does not include the knowledge dictionary, the resolved entries, the external codes, or the matches found in step 3. If everything resolved, the LLM call is **skipped entirely**, you'll see no `gate.enter` log line for that auto-merge run.
 6. **Merge.** Both proposal lists are returned to the UI. Nothing is written to the database until you approve.
 
 So a `lab_tests` auto-merge call on a database where the knowledge base recognises every entry's name is a pure-Python computation that costs a single 550 KB file read and a few hundred dict lookups, with **zero token cost and zero outbound LLM traffic**. The LLM is reserved for the long tail of locally-named entries the public references can't decide.
@@ -168,4 +183,6 @@ A per-install override at `$ASCLEPIUS_CONFIG_PATH/../knowledge/{medications,diag
 | `POST` | `/api/normalization/{type}/{id}/confirm` | Mark every auto-mapped alias on this entry as reviewed |
 | `POST` | `/api/normalization/{type}/merge` | Merge one source into a target |
 | `POST` | `/api/normalization/{type}/merge-batch` | Merge many sources into an existing target **or** a newly-created one (`target_id` or `new_target: {canonical_code, canonical_display}`) |
+| `GET` | `/api/normalization/{type}/merges` | List past merges, newest first |
+| `POST` | `/api/normalization/{type}/merges/{merge_id}/undo` | Undo a merge; returns what was restored and what was left alone (409 if it cannot be undone) |
 | `POST` | `/api/normalization/{type}/auto-merge` | Ask the LLM for merge proposals; returns `{proposals, entries}` without executing anything |

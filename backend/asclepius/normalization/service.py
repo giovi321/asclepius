@@ -2,6 +2,8 @@
 
 import aiosqlite
 
+from asclepius.normalization import merge_history
+from asclepius.normalization.merge_history import MergeRecord
 from asclepius.pipeline.entity_matching import canonicalize_code
 
 # Whitelist of valid table and column names for normalization queries.
@@ -24,6 +26,7 @@ VALID_TABLES = {
     "medications",
     "documents",
     "imaging_studies",
+    "medical_events",
 }
 
 VALID_COLUMNS = {
@@ -158,7 +161,9 @@ class NormService:
 
         return await self.get_with_aliases(norm_id)
 
-    async def create_entry(self, canonical_code: str, canonical_display: str) -> int:
+    async def create_entry(
+        self, canonical_code: str, canonical_display: str, *, commit: bool = True
+    ) -> int:
         """Create a new canonical entry and return its id.
 
         For doctors/facilities the extra required columns (`name`, `slug`) are
@@ -197,7 +202,8 @@ class NormService:
                 f"INSERT INTO {self.alias_table} ({self.fk_col}, alias, auto_mapped) VALUES (?, ?, 0)",
                 (new_id, display),
             )
-            await self.db.commit()
+            if commit:
+                await self.db.commit()
             return new_id
 
         # Generic norm_* table — canonical pair only
@@ -206,7 +212,8 @@ class NormService:
             (code, display),
         )
         new_id = cursor.lastrowid
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
         return new_id
 
     async def delete_entry(self, norm_id: int) -> None:
@@ -295,22 +302,55 @@ class NormService:
         )
         await self.db.commit()
 
-    async def merge(self, source_id: int, target_id: int) -> None:
-        """Merge source into target. Moves all aliases and references."""
-        await self._merge_one(source_id, target_id)
-        await self.db.commit()
+    async def merge_batch(
+        self,
+        source_ids: list[int],
+        target_id: int,
+        *,
+        norm_type: str,
+        user_id: int | None = None,
+        target_created: bool = False,
+    ) -> int | None:
+        """Merge sources into a target in a single transaction.
 
-    async def merge_batch(self, source_ids: list[int], target_id: int) -> None:
-        """Merge multiple sources into a target in a single transaction."""
+        Returns the id under which the merge can be undone, or None if there
+        was nothing to merge. ``target_created`` marks a target that was created
+        for this merge, so that undo can remove it again.
+        """
+        record = MergeRecord()
+        if target_created:
+            target = await self.get_with_aliases(target_id)
+            aliases = target.pop("aliases")
+            record.created_target = {"row": target, "alias_ids": [a["id"] for a in aliases]}
         for sid in source_ids:
             if sid == target_id:
                 continue
-            await self._merge_one(sid, target_id)
+            await self._merge_one(sid, target_id, record)
+        merge_id = await merge_history.save(
+            self.db,
+            record,
+            norm_type=norm_type,
+            main_table=self.main_table,
+            target_id=target_id,
+            user_id=user_id,
+        )
         await self.db.commit()
+        return merge_id
 
-    async def _merge_one(self, source_id: int, target_id: int) -> None:
+    async def _merge_one(self, source_id: int, target_id: int, record: MergeRecord) -> None:
         """Merge logic without commit — caller is responsible for committing."""
         if source_id == target_id:
+            return
+        if not await merge_history.capture_source(
+            self.db,
+            record,
+            main_table=self.main_table,
+            alias_table=self.alias_table,
+            fk_col=self.fk_col,
+            ref_tables=self.ref_tables,
+            source_id=source_id,
+            target_id=target_id,
+        ):
             return
 
         # Fetch target canonical_display once — used for denorm updates and correction logging
@@ -322,11 +362,11 @@ class NormService:
 
         # Before touching FKs, capture correction data for documents that link to the source.
         # This teaches the few-shot retriever that "source name → target display".
-        await self._log_merge_corrections(source_id, target_display)
+        await self._log_merge_corrections(source_id, target_display, record)
 
         # Insert the source's own name as an alias on the target, so future extractions
         # of the source name resolve to the target via _upsert_* alias lookup.
-        await self._copy_source_name_as_alias(source_id, target_id)
+        await self._copy_source_name_as_alias(source_id, target_id, record)
 
         # Move aliases
         await self.db.execute(
@@ -344,7 +384,9 @@ class NormService:
         # Delete source
         await self.db.execute(f"DELETE FROM {self.main_table} WHERE id = ?", (source_id,))
 
-    async def _copy_source_name_as_alias(self, source_id: int, target_id: int) -> None:
+    async def _copy_source_name_as_alias(
+        self, source_id: int, target_id: int, record: MergeRecord
+    ) -> None:
         """Copy the source row's display name as an alias on the target.
 
         Only applies to entities whose main table has a `name` column (doctors, facilities).
@@ -365,12 +407,15 @@ class NormService:
         )
         if await dup_cursor.fetchone():
             return
-        await self.db.execute(
+        cursor = await self.db.execute(
             f"INSERT INTO {self.alias_table} ({self.fk_col}, alias, auto_mapped) VALUES (?, ?, 0)",
             (target_id, name),
         )
+        record.added_alias_ids.append(cursor.lastrowid)
 
-    async def _log_merge_corrections(self, source_id: int, target_display: str | None) -> None:
+    async def _log_merge_corrections(
+        self, source_id: int, target_display: str | None, record: MergeRecord
+    ) -> None:
         """Log extraction_corrections for documents affected by this merge.
 
         Only applies to doctor / facility merges — other norm tables don't
@@ -414,9 +459,10 @@ class NormService:
             llm_value_str = str(llm_value) if llm_value is not None else None
             if llm_value_str == target_display:
                 continue
-            await self.db.execute(
+            cursor = await self.db.execute(
                 """INSERT INTO extraction_corrections
                    (document_id, field_name, llm_value, corrected_value, facility_id, doc_type)
                    VALUES (?, ?, ?, ?, ?, ?)""",
                 (doc_id, field_name, llm_value_str, target_display, facility_id, doc_type),
             )
+            record.correction_ids.append(cursor.lastrowid)

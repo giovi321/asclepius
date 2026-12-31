@@ -19,10 +19,10 @@ from asclepius.pipeline.ocr_cache import load_cached_ocr_pages
 
 logger = logging.getLogger(__name__)
 
-# Target size per chunk (characters). Kept close to the historical 10k so
-# total LLM cost/tokens don't regress, while leaving room for the canonical-
-# language directive and chunk preamble.
-_TARGET_CHUNK_CHARS = 10000
+# Target size per chunk (characters). The answer for a dense lab table is longer
+# than the table itself: at 10k, a three-page lab report fit in one chunk and
+# its 40+ results ran past the default 120 s timeout of a local model.
+_TARGET_CHUNK_CHARS = 5000
 
 
 async def chunked_extract_and_store(

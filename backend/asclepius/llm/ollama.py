@@ -10,6 +10,10 @@ from asclepius.llm.json_utils import get_output_token_caps
 
 logger = logging.getLogger(__name__)
 
+# Context window requested on every call. Without it Ollama uses the server's
+# default (often 4096 tokens) and silently cuts off longer prompts.
+NUM_CTX = 8192
+
 # Concurrency is handled by the per-model gate in asclepius.llm.gate
 # (wrapped at provider-build time in pipeline.provider_factory). This module
 # does not need its own semaphore.
@@ -42,7 +46,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "messages": ollama_messages,
             "stream": False,
-            "options": {"num_predict": extraction_cap},
+            "options": {"num_predict": extraction_cap, "num_ctx": NUM_CTX},
         }
         # Schema-constrained output (Ollama ≥ 0.5) wins over the looser
         # ``format=json`` when the caller provides one.
@@ -85,7 +89,7 @@ class OllamaProvider(LLMProvider):
         payload = {"model": self.model, "prompt": prompt, "stream": False}
         if force_json:
             payload["format"] = "json"
-        payload["options"] = {"num_predict": int(max_output_tokens)}
+        payload["options"] = {"num_predict": int(max_output_tokens), "num_ctx": NUM_CTX}
 
         # Total-elapsed budget wrapping the POST. httpx's read-timeout is
         # per-chunk, so a server that trickles data (or a wedged socket

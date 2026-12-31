@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Search, Sparkles, X } from "lucide-react";
+import { History, Search, Sparkles, X } from "lucide-react";
 import Input from "@/components/ui/Input";
 import Select from "@/components/ui/Select";
 import type { NormType } from "./types";
@@ -17,6 +17,7 @@ export interface NormalizationToolbarProps {
   autoMergeLoading: boolean;
   canAutoMerge: boolean;
   itemCount: number;
+  onShowHistory: () => void;
 }
 
 export default function NormalizationToolbar({
@@ -31,6 +32,7 @@ export default function NormalizationToolbar({
   autoMergeLoading,
   canAutoMerge,
   itemCount,
+  onShowHistory,
 }: NormalizationToolbarProps) {
   // Debounce search changes so we don't re-fire the list query on every keystroke.
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,9 +92,18 @@ export default function NormalizationToolbar({
       </div>
       <button
         type="button"
+        onClick={onShowHistory}
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent coarse:min-h-11 md:ml-auto md:w-auto"
+        title="See past merges and undo them"
+      >
+        <History className="h-4 w-4" />
+        Merge history
+      </button>
+      <button
+        type="button"
         onClick={onAutoMerge}
         disabled={autoMergeLoading || !canAutoMerge}
-        className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-40 coarse:min-h-11 md:ml-auto md:w-auto"
+        className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20 disabled:opacity-40 coarse:min-h-11 md:w-auto"
         title="Ask the AI to propose merges - you review and approve each one"
       >
         {autoMergeLoading ? (

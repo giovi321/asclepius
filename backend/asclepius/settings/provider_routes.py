@@ -18,7 +18,7 @@ from asclepius.config import (
     get_config,
     resolve_credential,
 )
-from asclepius.config.resolver import _new_credential_id
+from asclepius.config.resolver import _new_credential_id, write_settings_yaml
 from asclepius.util.net import (
     UnsafeUrlError,
     assert_url_resolves_safely,
@@ -323,8 +323,7 @@ async def update_llm_providers(
     data["llm"] = data.get("llm", {})
     data["llm"]["providers"] = [p.model_dump() for p in new_providers]
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved", "count": len(new_providers)}
 
@@ -383,8 +382,7 @@ async def update_ocr_providers(
     data["ocr"] = data.get("ocr", {})
     data["ocr"]["providers"] = [p.model_dump() for p in new_providers]
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved", "count": len(new_providers)}
 
@@ -438,8 +436,7 @@ async def update_vision_providers(
     data["vision"] = data.get("vision", {})
     data["vision"]["providers"] = [p.model_dump() for p in new_providers]
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved", "count": len(new_providers)}
 
@@ -520,8 +517,7 @@ async def update_credentials(
     config.credentials = new_creds
 
     data["credentials"] = [c.model_dump() for c in new_creds]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved", "count": len(new_creds)}
 
@@ -571,8 +567,7 @@ async def update_general_llm(
     config.llm.general = GeneralLlmConfig(**body.model_dump())
 
     data.setdefault("llm", {})["general"] = config.llm.general.model_dump()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved"}
 
@@ -630,8 +625,7 @@ async def update_translation_defaults(
 
     data.setdefault("ocr", {})["translation_provider_id"] = body.ocr_provider_id
     data.setdefault("llm", {})["translation_provider_id"] = body.llm_provider_id
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True))
+    write_settings_yaml(path, data)
 
     return {"status": "saved"}
 

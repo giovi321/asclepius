@@ -13,7 +13,12 @@ import re
 import aiosqlite
 
 from asclepius.llm.base import LLMProvider
-from asclepius.normalization.knowledge_base import get_knowledge_base
+from asclepius.normalization.knowledge_base import (
+    get_knowledge_base,
+    stated_quantity,
+    stated_specimen,
+    unit_quantity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,7 @@ Rules:
 - target_id and all source_ids MUST be ids that appear in the provided input list
 - target_id must not also appear in source_ids
 - Each id appears in at most one proposal
+- Lab tests may carry "unit_preferred" and "units_observed". Never group a percentage with an absolute count or concentration, or tests on different specimens. Different spellings of the same unit, or convertible units, are not a reason to keep tests apart; missing units are not evidence that tests are the same
 - If there are no obvious merges, return {"proposals": []}
 - Return ONLY the JSON object, no prose before or after"""
 
@@ -296,6 +302,83 @@ def _validate_proposals(proposals: list[dict], valid_ids: set[int]) -> list[dict
     return result
 
 
+async def _fetch_lab_units(db: aiosqlite.Connection) -> dict[int, dict]:
+    """Preferred unit and the units seen in results, most frequent first, per lab test."""
+    units: dict[int, dict] = {}
+    cursor = await db.execute("SELECT id, unit_preferred FROM norm_lab_tests")
+    for row in await cursor.fetchall():
+        units[row["id"]] = {"unit_preferred": row["unit_preferred"], "units_observed": []}
+    cursor = await db.execute(
+        "SELECT norm_lab_test_id AS id, unit FROM lab_results "
+        "WHERE norm_lab_test_id IS NOT NULL AND TRIM(COALESCE(unit, '')) != '' "
+        "GROUP BY norm_lab_test_id, unit ORDER BY COUNT(*) DESC, unit"
+    )
+    for row in await cursor.fetchall():
+        if row["id"] in units:
+            units[row["id"]]["units_observed"].append(row["unit"])
+    return units
+
+
+def _lab_quantity(display: str, units: dict) -> str | None:
+    """Percentage or amount: from the name, else the observed units, else the preferred one."""
+    stated = stated_quantity(display)
+    if stated:
+        return stated
+    observed = units.get("units_observed") or []
+    if observed:
+        kinds = {unit_quantity(u) for u in observed} - {None}
+        # Both kinds under one test: unknown, never a reason to block.
+        return kinds.pop() if len(kinds) == 1 else None
+    return unit_quantity(units.get("unit_preferred"))
+
+
+# (specimen, quantity) of a lab test. None is unknown and matches anything.
+_Traits = tuple[str | None, str | None]
+
+
+def _lab_traits(entries: list[dict], lab_units: dict[int, dict]) -> dict[int, _Traits]:
+    return {
+        e["id"]: (
+            stated_specimen(e["canonical_display"]),
+            _lab_quantity(e["canonical_display"], lab_units.get(e["id"], {})),
+        )
+        for e in entries
+    }
+
+
+def _combine_traits(a: _Traits, b: _Traits) -> _Traits | None:
+    """Traits of a group holding both, or None if they contradict each other."""
+    if any(x and y and x != y for x, y in zip(a, b, strict=True)):
+        return None
+    return (a[0] or b[0], a[1] or b[1])
+
+
+def _split_by_traits(ids: list[int], traits: dict[int, _Traits]) -> list[list[int]]:
+    """Split ids into groups whose known specimen and quantity agree."""
+    groups: list[tuple[list[int], _Traits]] = []
+    for i in ids:
+        for n, (members, group) in enumerate(groups):
+            combined = _combine_traits(group, traits[i])
+            if combined is not None:
+                members.append(i)
+                groups[n] = (members, combined)
+                break
+        else:
+            groups.append(([i], traits[i]))
+    return [members for members, _ in groups]
+
+
+def _drop_trait_conflicts(proposals: list[dict], traits: dict[int, _Traits]) -> list[dict]:
+    """Remove sources that contradict the target's specimen or quantity."""
+    result = []
+    for p in proposals:
+        target = p["target_id"]
+        kept = _split_by_traits([target, *p["source_ids"]], traits)[0]
+        if len(kept) > 1:
+            result.append({**p, "source_ids": kept[1:]})
+    return result
+
+
 async def _fetch_entries(
     db: aiosqlite.Connection, main_table: str, alias_table: str, fk_col: str
 ) -> list[dict]:
@@ -315,7 +398,7 @@ async def _fetch_entries(
 
 
 def _resolve_with_knowledge_base(
-    entries: list[dict], main_table: str
+    entries: list[dict], main_table: str, lab_units: dict[int, dict] | None = None
 ) -> tuple[list[dict], set[int]]:
     """Group entries by external code (ATC / LOINC / ICD-10) when available.
 
@@ -331,31 +414,34 @@ def _resolve_with_knowledge_base(
         return [], set()
 
     code_to_ids: dict[str, list[int]] = {}
+    is_lab = main_table == "norm_lab_tests"
+    traits = _lab_traits(entries, lab_units or {}) if is_lab else {}
     for e in entries:
+        specimen, quantity = traits.get(e["id"], (None, None))
         names = [e["canonical_display"], *(e.get("aliases") or [])]
         for n in names:
-            code = kb.resolve(n)
+            code = kb.resolve(n, specimen, quantity)
             if code:
                 code_to_ids.setdefault(code, []).append(e["id"])
                 break
 
     deterministic: list[dict] = []
     resolved: set[int] = set()
-    for code, ids in code_to_ids.items():
-        if len(ids) < 2:
-            continue
-        target, *sources = ids
-        deterministic.append(
-            {
-                "target_id": target,
-                "source_ids": sources,
-                "reason": f"Same {kb.code_label} code ({code})",
-                "confidence": "high",
-                "source": "knowledge_base",
-            }
-        )
-        resolved.add(target)
-        resolved.update(sources)
+    for code, code_ids in code_to_ids.items():
+        for ids in _split_by_traits(code_ids, traits) if is_lab else [code_ids]:
+            if len(ids) < 2:
+                continue
+            target, *sources = ids
+            deterministic.append(
+                {
+                    "target_id": target,
+                    "source_ids": sources,
+                    "reason": f"Same {kb.code_label} code ({code})",
+                    "confidence": "high",
+                    "source": "knowledge_base",
+                }
+            )
+            resolved.update(ids)
 
     if deterministic:
         logger.info(
@@ -393,7 +479,9 @@ async def suggest_merges(
     if len(entries) < 2:
         return {"proposals": [], "entries": entries}
 
-    deterministic, resolved_ids = _resolve_with_knowledge_base(entries, main_table)
+    is_lab = main_table == "norm_lab_tests"
+    lab_units = await _fetch_lab_units(db) if is_lab else {}
+    deterministic, resolved_ids = _resolve_with_knowledge_base(entries, main_table, lab_units)
     unresolved = [e for e in entries if e["id"] not in resolved_ids]
 
     llm_proposals: list[dict] = []
@@ -404,6 +492,11 @@ async def suggest_merges(
             item = {"id": e["id"], "display": e["canonical_display"], "code": e["canonical_code"]}
             if e["aliases"]:
                 item["aliases"] = e["aliases"]
+            units = lab_units.get(e["id"], {})
+            if units.get("unit_preferred"):
+                item["unit_preferred"] = units["unit_preferred"]
+            if units.get("units_observed"):
+                item["units_observed"] = [u[:40] for u in units["units_observed"][:8]]
             payload.append(item)
 
         user_prompt = (
@@ -426,6 +519,10 @@ async def suggest_merges(
         raw = _parse_proposals(response, name_to_ids=_name_to_id_map(unresolved))
         valid_ids = {e["id"] for e in unresolved}
         llm_proposals = _validate_proposals(raw, valid_ids)
+        if is_lab:
+            llm_proposals = _drop_trait_conflicts(
+                llm_proposals, _lab_traits(unresolved, lab_units)
+            )
         for p in llm_proposals:
             p.setdefault("confidence", "review")
             p.setdefault("source", "llm")

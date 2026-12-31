@@ -43,8 +43,10 @@ export const it: Translations = {
   "pipelineProgress.lastProcessed": "Ultimo elaborato: {{name}}",
   "pipelineProgress.noDocumentsInFlight": "Nessun documento in elaborazione",
   "pipelineProgress.processedLower_one": "elaborato",
+  "pipelineProgress.processedLower_many": "elaborati",
   "pipelineProgress.processedLower_other": "elaborati",
   "pipelineProgress.errorsLower_one": "errore",
+  "pipelineProgress.errorsLower_many": "errori",
   "pipelineProgress.errorsLower_other": "errori",
   "pipelineProgress.processed": "Elaborati",
   "pipelineProgress.errors": "Errori",
@@ -60,6 +62,7 @@ export const it: Translations = {
   "pipelineProgress.queue": "Coda",
   "pipelineProgress.waiting": "{{count}} in attesa",
   "pipelineProgress.moreQueued_one": "+ {{count}} altro in coda",
+  "pipelineProgress.moreQueued_many": "+ altri {{count}} in coda",
   "pipelineProgress.moreQueued_other": "+ altri {{count}} in coda",
   "pipelineProgress.models": "Modelli",
   "pipelineProgress.cancelRunningExtraction":
@@ -86,6 +89,8 @@ export const it: Translations = {
   "metricsStrip.pipelineStopped": "Pipeline: ferma",
   "metricsStrip.pipelineIdleProcessed_one":
     "Pipeline: inattiva ({{count}} elaborato)",
+  "metricsStrip.pipelineIdleProcessed_many":
+    "Pipeline: inattiva ({{count}} elaborati)",
   "metricsStrip.pipelineIdleProcessed_other":
     "Pipeline: inattiva ({{count}} elaborati)",
   "metricsStrip.pipelineIdle": "Pipeline: inattiva",

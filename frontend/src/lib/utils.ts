@@ -1,3 +1,4 @@
+import { getFormatLocale } from "@/lib/locale";
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import type { DocumentStatus } from "@/types";
@@ -30,7 +31,7 @@ export function getBestDate(doc: {
 export function formatDate(s: string | null | undefined): string {
   if (!s) return "No date";
   const d = new Date(s + "T00:00:00");
-  return d.toLocaleDateString("en-GB", {
+  return d.toLocaleDateString(getFormatLocale() ?? "en-GB", {
     day: "numeric",
     month: "short",
     year: "numeric",

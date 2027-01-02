@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Italian for the dashboard, the pipeline progress card and the pipeline
+  status strip.
+
 ## [2.1.4] - 2026-12-30
 
 Bug fix. No upgrade steps and no database migration.

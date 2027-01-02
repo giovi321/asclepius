@@ -101,6 +101,23 @@ describe("i18n", () => {
     expect(tr("docs", { count: 3 })).toBe("3 documenti");
   });
 
+  test("uses singular forms for dashboard counts in Italian", async () => {
+    await i18n.changeLanguage("it");
+    expect(
+      [
+        "pipelineProgress.processedLower",
+        "pipelineProgress.errorsLower",
+        "pipelineProgress.moreQueued",
+        "metricsStrip.pipelineIdleProcessed",
+      ].map((k) => i18n.t(k as never, { count: 1 })),
+    ).toEqual([
+      "elaborato",
+      "errore",
+      "+ 1 altro in coda",
+      "Pipeline: inattiva (1 elaborato)",
+    ]);
+  });
+
   test("formats dates and numbers with the selected locale", async () => {
     await i18n.changeLanguage("it");
     expect(formatNumber(1.5)).toBe("1,5");

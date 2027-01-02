@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type { OrbState } from "thinking-orbs";
 
+import i18n from "@/i18n";
 /**
  * Canonical pipeline-stage metadata, shared by every component that renders a
  * backend stage id.
@@ -33,17 +34,83 @@ export interface StageMeta {
 
 export const STAGE_META: Record<string, StageMeta> = {
   ocr: { label: "OCR", icon: ScanText, orb: "searching" },
-  vision_extraction: { label: "Vision extraction", icon: Eye, orb: "searching" },
-  llm_extraction: { label: "LLM extraction", icon: Brain, orb: "working" },
-  page_classification: { label: "Page classification", icon: FileSearch, orb: "solving" },
-  section_extraction: { label: "Section extraction", icon: Layers, orb: "shaping" },
-  organizing: { label: "Organizing", icon: FolderOutput, orb: "connecting" },
-  thumbnail: { label: "Thumbnail", icon: FileImage, orb: "shaping" },
-  cache_ocr: { label: "Cache OCR", icon: ScanText, orb: "searching" },
-  translation: { label: "Translation", icon: Languages, orb: "weaving" },
-  region_ocr: { label: "Region OCR", icon: ScanText, orb: "searching" },
-  region_translation: { label: "Region translation", icon: Languages, orb: "weaving" },
-  ai_edit: { label: "AI edit", icon: Brain, orb: "composing" },
+  vision_extraction: {
+    get label() {
+      return i18n.t("pipelineStages.visionExtraction");
+    },
+    icon: Eye,
+    orb: "searching",
+  },
+  llm_extraction: {
+    get label() {
+      return i18n.t("pipelineStages.llmExtraction");
+    },
+    icon: Brain,
+    orb: "working",
+  },
+  page_classification: {
+    get label() {
+      return i18n.t("pipelineStages.pageClassification");
+    },
+    icon: FileSearch,
+    orb: "solving",
+  },
+  section_extraction: {
+    get label() {
+      return i18n.t("pipelineStages.sectionExtraction");
+    },
+    icon: Layers,
+    orb: "shaping",
+  },
+  organizing: {
+    get label() {
+      return i18n.t("pipelineStages.organizing");
+    },
+    icon: FolderOutput,
+    orb: "connecting",
+  },
+  thumbnail: {
+    get label() {
+      return i18n.t("pipelineStages.thumbnail");
+    },
+    icon: FileImage,
+    orb: "shaping",
+  },
+  cache_ocr: {
+    get label() {
+      return i18n.t("pipelineStages.cacheOcr");
+    },
+    icon: ScanText,
+    orb: "searching",
+  },
+  translation: {
+    get label() {
+      return i18n.t("pipelineStages.translation");
+    },
+    icon: Languages,
+    orb: "weaving",
+  },
+  region_ocr: {
+    get label() {
+      return i18n.t("pipelineStages.regionOcr");
+    },
+    icon: ScanText,
+    orb: "searching",
+  },
+  region_translation: {
+    get label() {
+      return i18n.t("pipelineStages.regionTranslation");
+    },
+    icon: Languages,
+    orb: "weaving",
+  },
+  ai_edit: {
+    get label() {
+      return i18n.t("pipeline.aiEdit");
+    },
+    icon: Brain,
+    orb: "composing",
+  },
 };
 
 /**
@@ -87,7 +154,7 @@ export function flowBadge(
 ): { label: string; pill: string } | null {
   if (stages.includes("vision_extraction")) {
     return {
-      label: "Vision-LLM",
+      label: i18n.t("pipeline.visionLlm"),
       pill: "bg-cat-violet-soft text-cat-violet border-cat-violet/25",
     };
   }

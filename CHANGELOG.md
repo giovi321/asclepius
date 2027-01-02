@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2027-01-02
+
+No upgrade steps and no database migration.
+
 ### Added
 
 - Italian for the dashboard, the pipeline progress card and the pipeline
-  status strip.
+  status strip (#171).
+
+### Security
+
+- Updated the development dependency `minimatch` to 11.0.31, which fixes a
+  denial-of-service problem. The app itself does not use it (#210).
 
 ## [2.1.4] - 2026-12-30
 
